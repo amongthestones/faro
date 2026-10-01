@@ -59,7 +59,7 @@ jobs:
 
       - name: Build universal DMG
         env:
-          PORT_HARBOR_VERSION: ${{ steps.meta.outputs.version }}
+          FARO_VERSION: ${{ steps.meta.outputs.version }}
           NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
           NOTARY_APP_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -69,7 +69,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Port Harbor ${{ steps.meta.outputs.version }}
+          name: Faro ${{ steps.meta.outputs.version }}
           prerelease: ${{ steps.meta.outputs.prerelease }}
-          files: dist/PortHarbor-${{ steps.meta.outputs.version }}.dmg
+          files: dist/Faro-${{ steps.meta.outputs.version }}.dmg
           generate_release_notes: true

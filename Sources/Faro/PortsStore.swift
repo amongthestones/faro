@@ -40,7 +40,7 @@ struct ListenerRow: Identifiable, Hashable {
 
     /// The directory to open in an editor or terminal, or `nil` when there is
     /// nothing meaningful to open. `/` is treated as absent: app bundles report
-    /// the root directory, and opening `/` in Cursor is never what was meant.
+    /// the root directory, and opening `/` in an editor is never what was meant.
     var workingDirectory: String? {
         guard let cwd, !cwd.isEmpty, cwd != "/" else { return nil }
         return cwd
@@ -49,6 +49,16 @@ struct ListenerRow: Identifiable, Hashable {
     /// Computed once per row, not in SwiftUI `body`. Relaunch checks walk PATH
     /// on disk; doing that during layout is what aborted the popover.
     let canRelaunch: Bool
+
+    var origin: ServerOrigin = .terminal
+
+    /// The site folder this server runs from, when it is one we know.
+    var site: Site? = nil
+
+    /// Bound to every address (`--host`), so other devices can reach it.
+    var isReachableFromNetwork: Bool {
+        binds.ipv4Hosts.contains("*") || binds.ipv4Hosts.contains("0.0.0.0") || binds.ipv6Hosts.contains("::")
+    }
 
     /// Stopping is confirmed only when we are not reasonably sure this is a dev
     /// server the user started. The common case stays one click; the ambiguous
@@ -100,6 +110,14 @@ final class PortsStore: ObservableObject {
     /// somewhere to live.
     @Published private(set) var ghosts: [String: ListenerRow] = [:]
 
+    @Published private(set) var sites: [Site] = []
+    @Published private(set) var siteActivity: [String: SiteActivity] = [:]
+
+    /// Tailscale IP for phone URLs, or nil when Tailscale is not running.
+    @Published private(set) var tailnetHost: String?
+    @Published private(set) var lanAddress: String?
+    private var tailnetCheckedAt: Date?
+
     let ignoreStore: IgnoreStore
 
     /// Rows visible in the list: live listeners plus not-yet-expired ghosts.
@@ -111,6 +129,17 @@ final class PortsStore: ObservableObject {
             if a.port != b.port { return a.port < b.port }
             return a.pid < b.pid
         }
+    }
+
+    /// Sites with no live server, for the Not running section.
+    var idleSites: [Site] {
+        let running = Set(listeners.compactMap(\.site?.path))
+        return sites.filter { !running.contains($0.path) }
+    }
+
+    /// Servers a closed Claude session left behind.
+    var leftovers: [ListenerRow] {
+        listeners.filter { $0.origin == .claudeClosed && activity[$0.id] == nil }
     }
 
     private var rawRows: [ListenerRow] = []
@@ -133,9 +162,10 @@ final class PortsStore: ObservableObject {
     /// menu bar count depends on it, and that can lag without harm. Port
     /// Harbor runs all day as a login item, so the closed rate is what the
     /// battery sees.
-    static let visibleRefreshInterval: TimeInterval = 3
-    static let hiddenRefreshInterval: TimeInterval = 20
+    nonisolated static let visibleRefreshInterval: TimeInterval = 3
+    nonisolated static let hiddenRefreshInterval: TimeInterval = 20
     private var isMenuVisible = false
+    private var visibleSources: Set<String> = []
 
     /// Why nobody can be looking right now. While any reason holds, the timer
     /// is off entirely: no scans with the display asleep, the screen locked,
@@ -150,7 +180,7 @@ final class PortsStore: ObservableObject {
     private var systemObservers: [(NotificationCenter, NSObjectProtocol)] = []
 
     /// Pure polling policy so tests can cover it without timers.
-    static func refreshInterval(menuVisible: Bool, idle: Bool) -> TimeInterval? {
+    nonisolated static func refreshInterval(menuVisible: Bool, idle: Bool) -> TimeInterval? {
         if idle { return nil }
         return menuVisible ? visibleRefreshInterval : hiddenRefreshInterval
     }
@@ -161,7 +191,7 @@ final class PortsStore: ObservableObject {
     private let maxFreeze: TimeInterval = 12.0
 
     /// Pure freeze policy so tests can cover the click-safety window without a UI.
-    static func shouldHoldScanUpdate(
+    nonisolated static func shouldHoldScanUpdate(
         isPointerInside: Bool,
         frozenSince: Date?,
         now: Date,
@@ -243,9 +273,13 @@ final class PortsStore: ObservableObject {
     }
 
     /// Called when the popover opens or closes.
-    func setMenuVisible(_ visible: Bool) {
-        guard visible != isMenuVisible else { return }
-        isMenuVisible = visible
+    /// Called when the menu or the Sites window opens or closes. Either one
+    /// on screen counts as visible.
+    func setMenuVisible(_ visible: Bool, source: String = "window") {
+        if visible { visibleSources.insert(source) } else { visibleSources.remove(source) }
+        let anyVisible = !visibleSources.isEmpty
+        guard anyVisible != isMenuVisible else { return }
+        isMenuVisible = anyVisible
         scheduleRefreshTimer()
         // Opening after up to 20 s of slow polling: show fresh data at once.
         if visible { refresh() }
@@ -293,6 +327,10 @@ final class PortsStore: ObservableObject {
                 }
             }
 
+            let foundSites = await Task.detached(priority: .utility) { Sites.scan() }.value
+            if foundSites != sites { sites = foundSites }
+            refreshTailnetHost()
+
             let baseListeners: [Listener]
             do {
                 baseListeners = try await PortScanner.listLocalhostListeningTCPListeners()
@@ -314,6 +352,8 @@ final class PortsStore: ObservableObject {
 
             let pids = baseListeners.map(\.pid)
             let infos = await ProcessDetailsFetcher.fetch(for: pids)
+            let origins = await OriginFetcher.fetch(for: pids)
+            let sitesByPath = Dictionary(uniqueKeysWithValues: foundSites.map { ($0.path, $0) })
 
             let rows: [ListenerRow] = baseListeners.map { l in
                 let info = infos[l.pid]
@@ -330,7 +370,9 @@ final class PortsStore: ObservableObject {
                     framework: framework,
                     projectName: projectName,
                     binds: l.binds,
-                    canRelaunch: Actions.canRelaunch(fullCommand: fullCommand)
+                    canRelaunch: Actions.canRelaunch(fullCommand: fullCommand),
+                    origin: origins[l.pid] ?? .terminal,
+                    site: info?.cwd.flatMap { sitesByPath[$0] }
                 )
             }
 
@@ -372,11 +414,150 @@ final class PortsStore: ObservableObject {
     }
 
     private func applyFilter() {
-        listeners = rawRows.filter { !ignoreStore.isIgnored($0.processName) }
+        // The ignore list matches process names, and every dev server is
+        // `node`. Servers running from a known site always show, so hiding
+        // stray node processes never hides a site.
+        listeners = rawRows.filter { row in
+            if row.site != nil { return true }
+            // Desktop apps (Zed, Docker, …) hold local ports for their own
+            // use. They are never dev servers, so they don't belong here.
+            if row.fullCommand.contains(".app/Contents/") { return false }
+            return !ignoreStore.isIgnored(row.processName)
+        }
         // Drop stale per-row state for rows that can no longer appear.
         let known = Set(listeners.map(\.id)).union(ghosts.keys)
         activity = activity.filter { known.contains($0.key) }
         failures = failures.filter { known.contains($0.key) }
+        // A site that came up no longer needs its Starting… row.
+        let running = Set(listeners.compactMap(\.site?.path))
+        siteActivity = siteActivity.filter { path, state in
+            if case .starting = state { return !running.contains(path) }
+            return true
+        }
+    }
+
+    // MARK: - Tailnet
+
+    /// Tailscale rarely changes; once a minute is plenty.
+    private func refreshTailnetHost() {
+        if let checked = tailnetCheckedAt, Date().timeIntervalSince(checked) < 60 { return }
+        tailnetCheckedAt = Date()
+        Task.detached(priority: .utility) {
+            let host = Tailnet.address()
+            let lan = LocalNetwork.address()
+            await MainActor.run {
+                if self.tailnetHost != host { self.tailnetHost = host }
+                if self.lanAddress != lan { self.lanAddress = lan }
+            }
+        }
+    }
+
+    /// Every way the phone can reach a `--host` server, Wi-Fi first: it
+    /// works without Tailscale on the phone, as long as both are on the
+    /// same network.
+    func phoneRoutes(for row: ListenerRow) -> [PhoneRoute] {
+        guard row.isReachableFromNetwork else { return [] }
+        var routes: [PhoneRoute] = []
+        if let lan = lanAddress {
+            routes.append(PhoneRoute(kind: .wifi, url: "http://\(lan):\(row.port)"))
+        }
+        if let host = tailnetHost {
+            routes.append(PhoneRoute(kind: .tailscale, url: "http://\(host):\(row.port)"))
+        }
+        return routes
+    }
+
+    func phoneURL(for row: ListenerRow) -> String? {
+        phoneRoutes(for: row).first?.url
+    }
+
+    // MARK: - Sites
+
+    func activity(for site: Site) -> SiteActivity? {
+        siteActivity[site.path]
+    }
+
+    func start(_ site: Site) {
+        Task.detached(priority: .userInitiated) {
+            let port = Sites.freePort()
+            await MainActor.run { self.siteActivity[site.path] = .starting(port: port) }
+            do {
+                try Sites.start(site, port: port)
+            } catch {
+                await MainActor.run {
+                    self.siteActivity[site.path] = .startFailed(message: error.localizedDescription)
+                }
+                Notifier.post(title: site.name, body: "Didn't start: \(error.localizedDescription)", logPath: site.logPath)
+            }
+            await MainActor.run { self.refresh() }
+        }
+    }
+
+    /// Restarting a site always uses the menu's own start command, so a
+    /// server started without `--host` comes back reachable from the phone.
+    /// It keeps its port when that is free again.
+    private func restart(_ row: ListenerRow, asSite site: Site) {
+        failures[row.id] = nil
+        activity[row.id] = .restarting
+
+        Task.detached(priority: .userInitiated) { [row] in
+            do {
+                try Actions.stop(pid: row.pid, expectedCommand: row.fullCommand, signal: SIGTERM)
+            } catch {
+                await MainActor.run {
+                    self.activity[row.id] = .idle
+                    self.failures[row.id] = ActionFailure(
+                        action: "Restart",
+                        message: error.localizedDescription,
+                        command: "kill -TERM \(row.pid)"
+                    )
+                }
+                return
+            }
+            let port = Sites.freePort(from: row.port)
+            await MainActor.run {
+                self.activity[row.id] = nil
+                self.siteActivity[site.path] = .starting(port: port)
+                self.refresh()
+            }
+            do {
+                try Sites.start(site, port: port)
+            } catch {
+                await MainActor.run {
+                    self.siteActivity[site.path] = .startFailed(message: error.localizedDescription)
+                }
+                Notifier.post(title: site.name, body: "Didn't start: \(error.localizedDescription)", logPath: site.logPath)
+            }
+            await MainActor.run { self.refresh() }
+        }
+    }
+
+    func build(_ site: Site) {
+        guard site.hasBuildScript else { return }
+        siteActivity[site.path] = .building
+        Task.detached(priority: .userInitiated) {
+            let passed = (try? Sites.build(site)) ?? false
+            await MainActor.run { self.siteActivity[site.path] = passed ? .buildPassed : .buildFailed }
+            Notifier.post(title: site.name, body: passed ? "Build passed" : "Build failed", logPath: site.logPath)
+        }
+    }
+
+    func clearActivity(for site: Site) {
+        siteActivity[site.path] = nil
+    }
+
+    func openLog(for site: Site) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: site.logPath))
+    }
+
+    func openInFinder(_ site: Site) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: site.path))
+    }
+
+    func stopLeftovers() {
+        for row in leftovers {
+            stop(row)
+        }
     }
 
     // MARK: - Ignore list
@@ -397,19 +578,20 @@ final class PortsStore: ObservableObject {
         }
     }
 
-    func openCursor(for row: ListenerRow) {
+    func openEditor(for row: ListenerRow) {
         guard let cwd = row.workingDirectory else { return }
         let quoted = Actions.shellSingleQuoted(cwd)
-        runDetached("Cursor", on: row, command: "open -a Cursor \(quoted)") {
-            try Actions.openCursor(at: cwd)
+        let app = Preferences.editorApp
+        runDetached(app, on: row, command: "open -a \(Actions.shellSingleQuoted(app)) \(quoted)") {
+            try Actions.openEditor(at: cwd)
         }
     }
 
     func openTerminal(for row: ListenerRow) {
         guard let cwd = row.workingDirectory else { return }
         let quoted = Actions.shellSingleQuoted(cwd)
-        // NSAppleScript is not thread-safe, so this one stays on the main actor.
-        run("Terminal", on: row, command: "cd \(quoted)") {
+        let app = Preferences.terminalApp
+        runDetached(app, on: row, command: "open -a \(Actions.shellSingleQuoted(app)) \(quoted)") {
             try Actions.openTerminal(at: cwd)
         }
     }
@@ -437,6 +619,10 @@ final class PortsStore: ObservableObject {
     }
 
     func restart(_ row: ListenerRow) {
+        if let site = row.site {
+            restart(row, asSite: site)
+            return
+        }
         failures[row.id] = nil
         activity[row.id] = .restarting
 

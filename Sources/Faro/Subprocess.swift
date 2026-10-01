@@ -39,11 +39,15 @@ enum Subprocess {
     static func run(
         _ path: String,
         _ arguments: [String],
-        timeout: TimeInterval = defaultTimeout
+        timeout: TimeInterval = defaultTimeout,
+        environment: [String: String]? = nil
     ) throws -> Output {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = arguments
+        if let environment {
+            task.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         task.standardInput = FileHandle.nullDevice
 
         let outPipe = Pipe()

@@ -1,5 +1,5 @@
 import XCTest
-@testable import PortHarbor
+@testable import Faro
 
 final class PortScannerTests: XCTestCase {
     func testParser_extractsLocalhostListeners_andDedupes() {

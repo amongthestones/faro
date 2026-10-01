@@ -5,7 +5,6 @@ enum ActionError: LocalizedError {
     case invalidCommand(reason: String)
     case appUnavailable(name: String, reason: String)
     case launchFailed(reason: String)
-    case terminalScriptFailed(message: String)
     case notADirectory(path: String)
     case stopFailed(pid: Int, reason: String)
     case processSurvivedKill(pid: Int)
@@ -18,8 +17,6 @@ enum ActionError: LocalizedError {
             return reason.isEmpty ? "\(name) could not be opened." : "\(name): \(reason)"
         case .launchFailed(let reason):
             return "Relaunch failed: \(reason)"
-        case .terminalScriptFailed(let message):
-            return "Terminal could not be opened: \(message)"
         case .notADirectory(let path):
             return "No longer a directory: \(path)"
         case .stopFailed(let pid, let reason):
@@ -54,8 +51,8 @@ struct Actions {
         }
     }
 
-    static func openCursor(at cwd: String) throws {
-        try openApp(named: "Cursor", withDirectory: cwd)
+    static func openEditor(at cwd: String) throws {
+        try openApp(named: Preferences.editorApp, withDirectory: cwd)
     }
 
     static func openApp(named app: String, withDirectory cwd: String) throws {
@@ -79,35 +76,13 @@ struct Actions {
         }
     }
 
+    /// Opens the folder in the chosen terminal. `open -a` needs no Apple
+    /// events permission, unlike scripting the terminal.
     static func openTerminal(at cwd: String) throws {
-        // Validate that cwd is an existing directory to prevent injection
-        // of crafted paths into AppleScript.
-        try requireDirectory(cwd)
-
-        // Use POSIX-quoted form via single-quote escaping for the shell command
-        // inside AppleScript, and AppleScript-escape the outer string.
-        let shellSafe = shellSingleQuoted(cwd)
-        let escaped = appleScriptEscape(shellSafe)
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "cd \(escaped)"
-        end tell
-        """
-
-        var error: NSDictionary?
-        let appleScript = NSAppleScript(source: script)
-        appleScript?.executeAndReturnError(&error)
-
-        if let error {
-            let message = (error[NSAppleScript.errorMessage] as? String)
-                ?? (error[NSAppleScript.errorBriefMessage] as? String)
-                ?? "AppleScript error \(error[NSAppleScript.errorNumber] as? Int ?? -1)"
-            throw ActionError.terminalScriptFailed(message: message)
-        }
+        try openApp(named: Preferences.terminalApp, withDirectory: cwd)
     }
 
-    /// POSIX single-quoted string for paste-ready shell snippets and Terminal.
+    /// POSIX single-quoted string for paste-ready shell snippets.
     static func shellSingleQuoted(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -426,10 +401,5 @@ struct Actions {
         (try? Subprocess.run(path, args))?.stdoutString ?? ""
     }
 
-    private static func appleScriptEscape(_ s: String) -> String {
-        // Escapes for AppleScript string literals inside `do script "..."`.
-        s.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-    }
 }
 

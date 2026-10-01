@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds a universal Port Harbor.app and wraps it in a DMG for GitHub Releases.
+# Builds a universal Faro.app and wraps it in a DMG for GitHub Releases.
 # Does not install to /Applications (use ./scripts/package-app.sh for that).
 #
 # Optional env:
-#   PORT_HARBOR_VERSION          CFBundleShortVersionString (default: latest v* tag or 0.1.0)
+#   FARO_VERSION          CFBundleShortVersionString (default: latest v* tag or 0.1.0)
 #   CODESIGN_IDENTITY            Developer ID Application identity; otherwise ad-hoc
 #   NOTARY_APPLE_ID
 #   NOTARY_APP_PASSWORD
@@ -11,9 +11,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Port Harbor"
-BUNDLE_ID="com.portharbor.app"
-BINARY_NAME="PortHarbor"
+APP_NAME="Faro"
+BUNDLE_ID="com.amongthestones.faro"
+BINARY_NAME="Faro"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 CONTENTS="$APP/Contents"
@@ -22,15 +22,15 @@ RESOURCES="$CONTENTS/Resources"
 SOURCE_ICON="$ROOT/Resources/AppIcon.png"
 
 VERSION="$(git -C "$ROOT" describe --tags --match 'v*' --abbrev=0 2>/dev/null | sed 's/^v//' || true)"
-VERSION="${PORT_HARBOR_VERSION:-${VERSION:-0.1.0}}"
+VERSION="${FARO_VERSION:-${VERSION:-0.1.0}}"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
-DMG="$DIST/PortHarbor-${VERSION}.dmg"
+DMG="$DIST/Faro-${VERSION}.dmg"
 
 build_icns() {
   local src="$1"
   local dest_icns="$2"
   local work
-  work="$(mktemp -d "${TMPDIR:-/tmp}/portharbor-icon.XXXXXX")"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/faro-icon.XXXXXX")"
   local iconset="$work/AppIcon.iconset"
   mkdir -p "$iconset"
   local -a sizes=(16 32 128 256 512)
@@ -89,9 +89,9 @@ if ((${#RESOURCE_BUNDLES[@]})); then
   cp -R "${RESOURCE_BUNDLES[@]}" "$MACOS/"
   echo "Resources: copied ${#RESOURCE_BUNDLES[@]} SwiftPM bundle(s)"
 fi
-if [[ -d "$ROOT/Sources/PortHarbor/Resources/FrameworkIcons" ]]; then
+if [[ -d "$ROOT/Sources/Faro/Resources/FrameworkIcons" ]]; then
   mkdir -p "$RESOURCES/FrameworkIcons"
-  cp -R "$ROOT/Sources/PortHarbor/Resources/FrameworkIcons/." "$RESOURCES/FrameworkIcons/"
+  cp -R "$ROOT/Sources/Faro/Resources/FrameworkIcons/." "$RESOURCES/FrameworkIcons/"
 fi
 shopt -u nullglob
 
@@ -164,7 +164,7 @@ if [[ "$NOTARIZE" -eq 1 ]]; then
 fi
 
 echo "==> building $DMG"
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/portharbor-dmg.XXXXXX")"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/faro-dmg.XXXXXX")"
 cp -R "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"

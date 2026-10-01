@@ -1,5 +1,5 @@
 import XCTest
-@testable import PortHarbor
+@testable import Faro
 
 final class SubprocessTests: XCTestCase {
     func testRun_capturesStdoutAndStatus() throws {

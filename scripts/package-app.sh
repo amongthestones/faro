@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Builds a double-clickable Port Harbor.app and installs it to /Applications.
+# Builds a double-clickable Faro.app and installs it to /Applications.
 # Re-run this after code changes to update the installed app.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Port Harbor"
-BUNDLE_ID="com.portharbor.app"
-BINARY_NAME="PortHarbor"
+APP_NAME="Faro"
+BUNDLE_ID="com.amongthestones.faro"
+BINARY_NAME="Faro"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
-INSTALL_DIR="${PORT_HARBOR_INSTALL_DIR:-/Applications}"
+INSTALL_DIR="${FARO_INSTALL_DIR:-/Applications}"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
@@ -18,7 +18,7 @@ INSTALL=1
 
 # Prefer an annotated release tag (vX.Y.Z); fall back for untagged checkouts.
 VERSION="$(git -C "$ROOT" describe --tags --match 'v*' --abbrev=0 2>/dev/null | sed 's/^v//' || true)"
-VERSION="${PORT_HARBOR_VERSION:-${VERSION:-0.1.0}}"
+VERSION="${FARO_VERSION:-${VERSION:-0.1.0}}"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 
 for arg in "$@"; do
@@ -26,9 +26,9 @@ for arg in "$@"; do
     --no-install) INSTALL=0 ;;
     -h|--help)
       echo "Usage: $0 [--no-install]"
-      echo "  Builds dist/Port Harbor.app and copies it to $INSTALL_DIR"
+      echo "  Builds dist/Faro.app and copies it to $INSTALL_DIR"
       echo "  Uses Resources/AppIcon.png when present (converted to AppIcon.icns)."
-      echo "  PORT_HARBOR_INSTALL_DIR overrides the install location."
+      echo "  FARO_INSTALL_DIR overrides the install location."
       exit 0
       ;;
     *)
@@ -43,7 +43,7 @@ build_icns() {
   local src="$1"
   local dest_icns="$2"
   local work
-  work="$(mktemp -d "${TMPDIR:-/tmp}/portharbor-icon.XXXXXX")"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/faro-icon.XXXXXX")"
   local iconset="$work/AppIcon.iconset"
   mkdir -p "$iconset"
 
@@ -71,13 +71,22 @@ fi
 rm -rf "$APP"
 mkdir -p "$MACOS" "$RESOURCES"
 cp "$BINARY" "$MACOS/$BINARY_NAME"
+
+# SwiftPM records the deployment target as the SDK version (15.0), and macOS
+# uses that number to pick the design: an app "built for" macOS 15 runs in
+# compatibility mode, without Liquid Glass or the floating sidebar. Stamp
+# the SDK it was actually built with.
+SDK_VERSION="$(xcrun --show-sdk-version)"
+MIN_VERSION="$(sed -n 's/.*\.macOS(\.v\([0-9]*\)).*/\1/p' "$ROOT/Package.swift").0"
+xcrun vtool -set-build-version macos "$MIN_VERSION" "$SDK_VERSION" -replace \
+  -output "$MACOS/$BINARY_NAME" "$MACOS/$BINARY_NAME"
 chmod +x "$MACOS/$BINARY_NAME"
 
 # The packaged app reads resources from Bundle.main (see FrameworkIcons.url).
 # SwiftPM's .bundle is not copied: codesign rejects it inside Contents/MacOS.
-if [[ -d "$ROOT/Sources/PortHarbor/Resources/FrameworkIcons" ]]; then
+if [[ -d "$ROOT/Sources/Faro/Resources/FrameworkIcons" ]]; then
   mkdir -p "$RESOURCES/FrameworkIcons"
-  cp -R "$ROOT/Sources/PortHarbor/Resources/FrameworkIcons/." "$RESOURCES/FrameworkIcons/"
+  cp -R "$ROOT/Sources/Faro/Resources/FrameworkIcons/." "$RESOURCES/FrameworkIcons/"
 fi
 
 HAS_ICON=0
@@ -125,7 +134,7 @@ EOF
   fi
   cat <<EOF
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
@@ -143,7 +152,7 @@ echo "Built: $APP (version $VERSION, build $BUILD_NUMBER)"
 if [[ "$INSTALL" -eq 1 ]]; then
   # Quit a running copy so Finder/LaunchServices pick up the new binary.
   if pgrep -xq "$BINARY_NAME" >/dev/null 2>&1; then
-    echo "Quitting running Port Harbor…"
+    echo "Quitting running Faro…"
     pkill -x "$BINARY_NAME" || true
     sleep 0.5
   fi

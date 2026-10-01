@@ -1,82 +1,39 @@
-# Port Harbor
+# Faro
 
-A lightweight macOS menu bar app that shows local dev servers reachable as `localhost` (IPv4/IPv6 loopback and wildcard binds) and lets you open, restart, or stop them with one click.
+A personal macOS menu bar app for local dev servers: which sites under `~/Projects` are running, start and stop them, build them, and open them on the phone.
 
-<p align="center">
-  <img src="Resources/screenshot.jpg" width="720" alt="Port Harbor menu bar popover with a running Astro dev server">
-</p>
+A fork of [Port Harbor](https://github.com/patrick-dt/port-harbor) by patrick-dt (MIT, see [LICENSE](LICENSE)). Shared as is, for anyone who wants the same setup. No releases, no support.
 
-![macOS 13+](https://img.shields.io/badge/macOS-13%2B-blue) ![Swift 5.10](https://img.shields.io/badge/Swift-5.10-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+## What it does
 
-## Installation
+- **Menu bar menu.** Running servers with status dots, each with a submenu: open in the browser, phone QR code and URLs, open in the editor or terminal, restart, stop, build, log. Start and Build submenus for every site.
+- **Sites window.** Sidebar of running and stopped sites; the detail pane shows the server, phone URLs with a QR code, the last build, and a live log.
+- **Sites.** Any folder directly under the sites folder whose `package.json` has a `dev` script. Start runs it on the first free port from 4321, reachable from other devices: `--host --port` for Astro, Vite and Nuxt, `--hostname 0.0.0.0 --port` for Next.js, `PORT` and `HOST` for anything else. The package manager comes from the lockfile.
+- **Phone.** Wi-Fi and Tailscale addresses (IPs, since Vite rejects unknown host names), with a QR code.
+- **Claude Code awareness.** Servers started by Claude are marked; ones whose session has closed are leftovers, with a one-click stop.
+- **Settings.** Sites folder, editor, terminal, default phone network, open at login.
 
-Needs macOS 13+ and the Swift toolchain. Command Line Tools are enough to run the app; full Xcode is only required for `swift test`.
+Logs from Start and Build go to `~/Library/Logs/Faro/<site>.log`.
 
-**From Finder:** double-click `Open Port Harbor.command`. The first time it builds and installs `/Applications/Port Harbor.app`; after that it just launches the menu bar app (no Dock icon).
+## Why it differs from Port Harbor
 
-To have it start with macOS, open the menu and turn on **At login** in the footer.
+Port Harbor is a general port monitor: it lists every process listening on a port. Faro is narrower. It knows about one folder of sites and is for running those sites, so some things changed.
 
-Or from a terminal:
-
-```sh
-git clone https://github.com/patrick-dt/port-harbor.git
-cd port-harbor
-./scripts/package-app.sh
-```
-
-That builds a release `.app` and copies it to `/Applications/Port Harbor.app`. Run the same command again after code changes to replace it — it quits a running copy first.
-
-## Features
-
-- **Auto-discovery** — scans localhost-reachable TCP listeners via `lsof` every 3 seconds while the list is open, every 20 seconds while it is closed, and not at all while the display is asleep, the screen is locked, or another user is active
-- **Framework detection** — Next.js, Vite, Nuxt, Astro, Sanity, Django, Rails, Flask, and 15+ more, with colored badges in the list
-- **Quick actions** — open in browser, Cursor, or Terminal; restart or stop any server
-- **Undo for Stop** — a stopped server stays listed for 5 seconds with an Undo that reruns its command
-- **Ignore list** — hide apps that merely hold a local port (Raycast, Spotify, …); persisted in `UserDefaults`
-- **Keyboard** — `⌘1`–`⌘9` open the first nine servers, `⌘R` rescans, `⌘Q` quits
-- **Zero config** — no setup, no background daemon, just a menu bar icon (with a live listener count; it turns into a warning sign when a scan fails)
+- **Native menu instead of a popover.** The SwiftUI popover with listener cards (`PortsMenu`, `ListenerCard`, `MenuChrome`, `MenuFooter`) is gone. A plain `NSMenu` looks and behaves like every other menu bar item. Details moved to a separate Sites window.
+- **Sites, not just ports.** Port Harbor can only act on servers that are already running. Faro also lists stopped sites and can start and build them, so it needs to know where the sites live (the sites folder setting).
+- **Phone URLs.** A dev server on `localhost` cannot be opened from a phone. Faro starts servers with `--host` and shows Wi-Fi and Tailscale addresses with a QR code.
+- **Claude Code leftovers.** Coding agents start dev servers and often leave them running after the session ends. Faro reads each server's environment to tell which ones a closed session left behind, and stops them in one click.
+- **Framework badges removed.** The Astro, Next.js and Sanity icons and their resource bundle are gone. The menu uses status dots instead.
+- **macOS 15 and up.** Swift 6 tools, macOS 15 as the minimum, and the SDK version stamp below so the app gets the current system design.
+- **Renamed.** Faro (Galician for lighthouse, a harbor's neighbor) so it can sit next to an installed Port Harbor: separate binary, bundle ID and environment variables (`FARO_VERSION`, `FARO_INSTALL_DIR`).
 
 ## Building
 
 ```sh
-swift build
-swift run PortHarbor
-swift test          # needs full Xcode; Command Line Tools alone don't ship XCTest
-open Package.swift  # Xcode
+./scripts/package-app.sh   # builds, stamps the SDK version, signs ad hoc, installs /Applications/Faro.app
+swift test
 ```
 
-**App icon:** put a square PNG at `Resources/AppIcon.png` (1024×1024 preferred). `package-app.sh` turns it into `AppIcon.icns`. The menu bar still uses SF Symbol `server.rack`.
+`package-app.sh` rewrites the binary's SDK version with `vtool`: SwiftPM records the deployment target there, and macOS would otherwise run the app in compatibility mode, without the current design.
 
-## Security Notes
-
-Port Harbor runs **entirely locally** with no network communication. It uses only hardcoded system paths (`/usr/sbin/lsof`, `/bin/ps`, `/bin/kill`) to avoid PATH injection. Report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
-
-### Restart behaviour
-
-The **Restart** action re-launches the original command line reported by `ps`. Before execution:
-
-- The command is split into arguments and executed directly via `Process` (no shell involved), eliminating shell injection.
-- Commands from unknown binaries are rejected if they contain shell metacharacters (`;|&$\`!{}<>`). Known shells and allowlisted dev binaries may carry those characters (e.g. `sh -c …`).
-- Validation runs **before** the process is signalled, so a command that can't be relaunched is never turned into a silent stop. Restart is disabled outright for such processes.
-- An inline confirmation is always shown before restarting.
-- Failure “Copy command” strings are paste-safe (POSIX single-quoted argv), not raw `ps` text.
-
-### Stop behaviour
-
-**Stop** sends `SIGTERM`, waits ~700 ms, and escalates to `SIGKILL` only if the process is still alive. When the listener is its process-group leader, the group is signalled too so wrapper trees (npm/yarn) tear down cleanly.
-
-- Before signalling, Port Harbor re-checks that the PID still matches the expected command, reducing the chance of stopping a recycled PID.
-- Recognized dev servers stop with a single click. Anything we can't identify as one — an app bundle holding a port, no working directory, an unknown binary — asks for inline confirmation first.
-- The row stays visible for 5 seconds afterwards with an **Undo** that reruns the original command.
-- Failures are never swallowed: the reason is shown on the row, with a paste-safe shell command to copy.
-
-### Permissions
-
-The app requires no special entitlements. It uses:
-
-- `lsof` / `ps` / `kill` for process inspection (read-only except stop/restart)
-- `NSAppleScript` to open Terminal.app (path is validated as an existing directory before use)
-
-## License
-
-[MIT](LICENSE)
+The app icon is `Resources/AppIcon.png`.

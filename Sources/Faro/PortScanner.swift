@@ -95,7 +95,7 @@ enum PortScannerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .lsofMissing(let path):
-            return "\(path) not found — Port Harbor needs lsof to list open ports."
+            return "\(path) not found — Faro needs lsof to list open ports."
         case .lsofFailed(let code, let message):
             return message.isEmpty
                 ? "lsof exited with code \(code)."
