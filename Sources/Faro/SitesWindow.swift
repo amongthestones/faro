@@ -9,11 +9,12 @@ enum SidebarItem: Hashable {
     case ignored
 }
 
-/// The Sites window: a sidebar of sites and servers, and a grouped form for
+/// The app's window: a sidebar of sites and servers, and a grouped form for
 /// the selected one, like System Settings.
 struct SitesView: View {
     @EnvironmentObject private var store: PortsStore
     @EnvironmentObject private var ignoreStore: IgnoreStore
+    @Environment(\.openWindow) private var openWindow
     @State private var selection: SidebarItem?
 
     var body: some View {
@@ -24,8 +25,12 @@ struct SitesView: View {
             detail
         }
         .frame(minWidth: 720, minHeight: 480)
-        .background(WindowVisibilityReporter { store.setMenuVisible($0, source: "window") })
-        .onAppear(perform: selectFirstIfNeeded)
+        .background(WindowVisibilityReporter { store.setWindowVisible($0) })
+        .onAppear {
+            WindowOpener.openWindow = openWindow
+            selectFirstIfNeeded()
+        }
+        .onChange(of: store.scanState) { selectFirstIfNeeded() }
         .onChange(of: store.sites) { selectFirstIfNeeded() }
     }
 
@@ -34,7 +39,12 @@ struct SitesView: View {
     private var sidebar: some View {
         List(selection: $selection) {
             Section("Running") {
-                if store.listeners.isEmpty {
+                if case .failed(let message, _) = store.scanState {
+                    Label("Scan failed", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .help(message)
+                        .selectionDisabled()
+                } else if store.listeners.isEmpty {
                     Text("Nothing running")
                         .foregroundStyle(.secondary)
                         .selectionDisabled()
@@ -82,6 +92,13 @@ struct SitesView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            if !store.leftovers.isEmpty {
+                Button("Stop Claude Leftovers (\(store.leftovers.count))") { store.stopLeftovers() }
+                    .help("Stop the servers that closed Claude sessions left running")
+                    .padding(10)
+            }
+        }
         .contextMenu(forSelectionType: SidebarItem.self) { items in
             if let item = items.first {
                 contextItems(for: item)
@@ -116,8 +133,9 @@ struct SitesView: View {
                 Button("Open in \(Preferences.terminalApp)") { store.openTerminal(for: row) }
             }
             Divider()
-            Button("Restart") { store.restart(row) }
-            Button("Stop") { store.stop(row) }
+            Button("Restart") { confirmThen("Restart", row, store.restart) }
+                .disabled(row.site == nil && !row.canRelaunch)
+            Button("Stop") { confirmThen("Stop", row, store.stop) }
             if row.site == nil {
                 Divider()
                 Button("Ignore “\(row.processName)”") { store.ignore(row) }
@@ -169,7 +187,8 @@ struct SitesView: View {
     }
 
     private func selectFirstIfNeeded() {
-        guard selection == nil else { return }
+        // Sites are known before servers are; wait, so a running one wins.
+        guard selection == nil, store.scanState != .scanning else { return }
         if let row = store.listeners.first {
             selection = item(for: row)
         } else if let site = store.sites.first {
@@ -229,7 +248,7 @@ private struct ServerDetail: View {
                 if site.hasBuildScript {
                     BuildSection(site: site)
                 }
-                if site.hasLog, row.origin == .menu {
+                if site.hasLog, row.origin == .faro {
                     LogSection(site: site)
                 }
             }
@@ -246,14 +265,14 @@ private struct ServerDetail: View {
                 }
                 .help("Open \(row.browserURL)")
                 Button {
-                    store.restart(row)
+                    confirmThen("Restart", row, store.restart)
                 } label: {
                     Label("Restart", systemImage: "arrow.clockwise.circle")
                 }
                 .disabled(row.site == nil && !row.canRelaunch)
                 .help(row.site != nil ? "Restart with --host" : "Restart with the same command")
                 Button {
-                    store.stop(row)
+                    confirmThen("Stop", row, store.stop)
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
@@ -564,7 +583,7 @@ private func abbreviated(_ path: String) -> String {
 extension ServerOrigin {
     var shortLabel: String {
         switch self {
-        case .menu: return "Faro"
+        case .faro: return "Faro"
         case .claude: return "Claude (session open)"
         case .claudeClosed: return "Claude (session closed)"
         case .terminal: return "Terminal"

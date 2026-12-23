@@ -6,16 +6,15 @@ struct FaroApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // The menu bar item is AppKit (a native NSMenu, owned by the
-        // delegate); the Sites and Settings windows are SwiftUI so they get
-        // the system sidebar, toolbar and form styles.
-        Window("Sites", id: "sites") {
+        Window("Faro", id: WindowOpener.sitesID) {
             SitesView()
                 .environmentObject(AppModel.shared.store)
                 .environmentObject(AppModel.shared.ignoreStore)
         }
         .defaultSize(width: 860, height: 600)
-        .defaultLaunchBehavior(.suppressed)
+        .commands {
+            ServersCommands(store: AppModel.shared.store)
+        }
 
         Settings {
             SettingsView()
@@ -25,7 +24,22 @@ struct FaroApp: App {
     }
 }
 
-/// The stores, shared by the menu and the Sites window.
+/// Actions on every server at once. Actions on one server are in the
+/// window's toolbar and the sidebar's context menu.
+private struct ServersCommands: Commands {
+    @ObservedObject var store: PortsStore
+
+    var body: some Commands {
+        CommandMenu("Servers") {
+            Button("Stop All") { store.stopAll() }
+                .disabled(store.listeners.isEmpty)
+            Button("Stop Claude Leftovers") { store.stopLeftovers() }
+                .disabled(store.leftovers.isEmpty)
+        }
+    }
+}
+
+/// The stores, shared by the window, the menus and Settings.
 @MainActor
 final class AppModel {
     static let shared = AppModel()
@@ -42,30 +56,19 @@ final class AppModel {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusMenu: StatusMenuController?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Launched from a Claude Code session, the app inherits its variables
         // and would pass them to everything it opens, so a server restarted
-        // or an editor opened from the menu would look like Claude's.
+        // or an editor opened from Faro would look like Claude's.
         unsetenv("CLAUDECODE")
         unsetenv("CLAUDE_PID")
 
         Notifier.shared.register()
-
-        let model = AppModel.shared
-        statusMenu = StatusMenuController(store: model.store, ignoreStore: model.ignoreStore, loginItem: model.loginItem)
     }
 
-    /// A menu bar app: closing the Sites window must not quit it. SwiftUI
-    /// quits single-window apps by default when their last window closes.
+    /// Closing the window quits; the servers keep running without Faro.
+    /// While a start or build is in progress it stays, to post the result.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
-    }
-
-    /// Opening the app again (Spotlight, Finder) shows the Sites window.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { WindowOpener.openSites() }
-        return false
+        !AppModel.shared.store.isStartingOrBuilding
     }
 }

@@ -6,7 +6,7 @@ import UserNotifications
 ///
 /// A site is any folder directly under the sites folder whose `package.json`
 /// has a `dev` script. Listeners only show what is already up; sites are
-/// what lets a stopped project be started from the menu.
+/// what lets a stopped project be started from Faro.
 struct Site: Identifiable, Hashable {
     let path: String
     let framework: String?
@@ -124,13 +124,13 @@ enum Sites {
 
     static let logDirectory = ("~/Library/Logs/Faro" as NSString).expandingTildeInPath
 
-    /// Set in the environment of every server started from the menu, so the
+    /// Set in the environment of every server started from Faro, so the
     /// origin check can tell them apart from terminal and Claude servers.
     static let markerVariable = "FARO"
     /// Servers started before the rename still carry the old marker.
     static let legacyMarkerVariable = "PORT_HARBOR"
 
-    /// Menu bar apps launched from Finder get a stripped PATH without
+    /// Apps launched from Finder get a stripped PATH without
     /// Homebrew, and the package manager needs to find node.
     private static let launchPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -272,7 +272,7 @@ enum Sites {
         var environment = ProcessInfo.processInfo.environment.merging(extra) { _, new in new }
         environment["PATH"] = launchPath
         environment[markerVariable] = "1"
-        // Claude Code's variables would make a menu start look like a Claude
+        // Claude Code's variables would make a Faro start look like a Claude
         // one when Faro itself was launched from a Claude session.
         environment["CLAUDECODE"] = nil
         environment["CLAUDE_PID"] = nil
@@ -301,8 +301,7 @@ enum Sites {
 // MARK: - Notifications
 
 /// Build and start results as native notifications, with a Show Log button.
-/// They land here because the menu has usually closed by the time a build
-/// finishes.
+/// The window is often covered or closed by the time a build finishes.
 final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = Notifier()
 
@@ -342,7 +341,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     }
 
     /// Show Log opens the log; a click on the notification itself opens the
-    /// Sites window.
+    /// window.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse

@@ -7,5 +7,3 @@
 | `Sources/PortHarbor/Resources/FrameworkIcons/framework-sanity.png` | Runtime Sanity mark (raster — no SVG provided). |
 
 Replace `AppIcon.png` with your own art, then re-run `./scripts/package-app.sh`.
-
-The menu bar still uses the SF Symbol `server.rack`.

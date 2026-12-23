@@ -289,7 +289,7 @@ struct Actions {
         var dirs: [String] = []
         let env = ProcessInfo.processInfo.environment["PATH"] ?? ""
         dirs.append(contentsOf: env.split(separator: ":").map(String.init))
-        // Menu-bar apps launched from Finder often have a stripped PATH that
+        // Apps launched from Finder often have a stripped PATH that
         // omits Homebrew; still look there so `node` / `npm` can relaunch.
         for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
             if !dirs.contains(extra) { dirs.append(extra) }

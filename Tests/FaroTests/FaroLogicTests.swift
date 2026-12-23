@@ -203,17 +203,17 @@ final class ScanFreezePolicyTests: XCTestCase {
 }
 
 final class RefreshIntervalPolicyTests: XCTestCase {
-    func testFastWhileMenuOpen() {
-        XCTAssertEqual(PortsStore.refreshInterval(menuVisible: true, idle: false), PortsStore.visibleRefreshInterval)
+    func testScansWhileWindowVisible() {
+        XCTAssertEqual(PortsStore.refreshInterval(windowVisible: true, idle: false), PortsStore.visibleRefreshInterval)
     }
 
-    func testSlowWhileMenuClosed() {
-        XCTAssertEqual(PortsStore.refreshInterval(menuVisible: false, idle: false), PortsStore.hiddenRefreshInterval)
+    func testNoPollingWhileWindowHidden() {
+        XCTAssertNil(PortsStore.refreshInterval(windowVisible: false, idle: false))
     }
 
     func testNoPollingWhileNobodyIsThere() {
-        XCTAssertNil(PortsStore.refreshInterval(menuVisible: false, idle: true))
-        XCTAssertNil(PortsStore.refreshInterval(menuVisible: true, idle: true))
+        XCTAssertNil(PortsStore.refreshInterval(windowVisible: false, idle: true))
+        XCTAssertNil(PortsStore.refreshInterval(windowVisible: true, idle: true))
     }
 }
 

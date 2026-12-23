@@ -7,7 +7,7 @@ import Foundation
 /// process is gone, the session that started the server has closed and the
 /// server is a leftover nobody is watching.
 enum ServerOrigin: Equatable {
-    case menu
+    case faro
     case claude
     case claudeClosed
     case terminal
@@ -16,7 +16,7 @@ enum ServerOrigin: Equatable {
 
     var label: String {
         switch self {
-        case .menu: return "Started from Faro"
+        case .faro: return "Started from Faro"
         case .claude: return "Started by Claude, session still open"
         case .claudeClosed: return "Started by Claude, session closed"
         case .terminal: return "Started in a terminal"
@@ -46,7 +46,7 @@ enum OriginFetcher {
             for pid in uniquePids {
                 let env = environments[pid] ?? [:]
                 if env[Sites.markerVariable] == "1" || env[Sites.legacyMarkerVariable] == "1" {
-                    result[pid] = .menu
+                    result[pid] = .faro
                 } else if env["CLAUDECODE"] == "1" {
                     let owner = env["CLAUDE_PID"].flatMap(Int.init)
                     result[pid] = owner.map(liveOwners.contains) == true ? .claude : .claudeClosed

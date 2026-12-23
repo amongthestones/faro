@@ -158,14 +158,10 @@ final class PortsStore: ObservableObject {
     private var frozenSince: Date?
     private var pendingRows: [ListenerRow]?
 
-    /// Scan often while the list is on screen; when it is closed only the
-    /// menu bar count depends on it, and that can lag without harm. Port
-    /// Harbor runs all day as a login item, so the closed rate is what the
-    /// battery sees.
+    /// Scans run only while the window is on screen: nothing else shows
+    /// their result.
     nonisolated static let visibleRefreshInterval: TimeInterval = 3
-    nonisolated static let hiddenRefreshInterval: TimeInterval = 20
-    private var isMenuVisible = false
-    private var visibleSources: Set<String> = []
+    private var isWindowVisible = false
 
     /// Why nobody can be looking right now. While any reason holds, the timer
     /// is off entirely: no scans with the display asleep, the screen locked,
@@ -180,9 +176,8 @@ final class PortsStore: ObservableObject {
     private var systemObservers: [(NotificationCenter, NSObjectProtocol)] = []
 
     /// Pure polling policy so tests can cover it without timers.
-    nonisolated static func refreshInterval(menuVisible: Bool, idle: Bool) -> TimeInterval? {
-        if idle { return nil }
-        return menuVisible ? visibleRefreshInterval : hiddenRefreshInterval
+    nonisolated static func refreshInterval(windowVisible: Bool, idle: Bool) -> TimeInterval? {
+        windowVisible && !idle ? visibleRefreshInterval : nil
     }
     private let undoWindow: TimeInterval = 5.0
 
@@ -251,7 +246,7 @@ final class PortsStore: ObservableObject {
         // screens asleep, so this stays quiet then.
         let wake = workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.idleReasons.isEmpty else { return }
+                guard let self, self.isWindowVisible, self.idleReasons.isEmpty else { return }
                 self.refresh()
             }
         }
@@ -268,27 +263,23 @@ final class PortsStore: ObservableObject {
         let isIdle = !idleReasons.isEmpty
         guard wasIdle != isIdle else { return }
         scheduleRefreshTimer()
-        // Back at the desk: the count may be minutes old.
-        if !isIdle { refresh() }
+        // Back at the desk: the list may be minutes old.
+        if !isIdle, isWindowVisible { refresh() }
     }
 
-    /// Called when the popover opens or closes.
-    /// Called when the menu or the Sites window opens or closes. Either one
-    /// on screen counts as visible.
-    func setMenuVisible(_ visible: Bool, source: String = "window") {
-        if visible { visibleSources.insert(source) } else { visibleSources.remove(source) }
-        let anyVisible = !visibleSources.isEmpty
-        guard anyVisible != isMenuVisible else { return }
-        isMenuVisible = anyVisible
+    /// Called when the window appears, or is hidden, covered or closed.
+    func setWindowVisible(_ visible: Bool) {
+        guard visible != isWindowVisible else { return }
+        isWindowVisible = visible
         scheduleRefreshTimer()
-        // Opening after up to 20 s of slow polling: show fresh data at once.
+        // Nothing was scanned while hidden: show fresh data at once.
         if visible { refresh() }
     }
 
     private func scheduleRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
-        guard let interval = Self.refreshInterval(menuVisible: isMenuVisible, idle: !idleReasons.isEmpty) else {
+        guard let interval = Self.refreshInterval(windowVisible: isWindowVisible, idle: !idleReasons.isEmpty) else {
             return
         }
         let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
@@ -493,7 +484,7 @@ final class PortsStore: ObservableObject {
         }
     }
 
-    /// Restarting a site always uses the menu's own start command, so a
+    /// Restarting a site always uses Faro's own start command, so a
     /// server started without `--host` comes back reachable from the phone.
     /// It keeps its port when that is free again.
     private func restart(_ row: ListenerRow, asSite site: Site) {
@@ -552,6 +543,24 @@ final class PortsStore: ObservableObject {
 
     func openInFinder(_ site: Site) {
         NSWorkspace.shared.open(URL(fileURLWithPath: site.path))
+    }
+
+    /// A start or build whose result is still to come.
+    var isStartingOrBuilding: Bool {
+        siteActivity.values.contains { state in
+            switch state {
+            case .starting, .building: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Stops every dev server. Anything that would need confirming is left
+    /// alone.
+    func stopAll() {
+        for row in listeners where !row.needsStopConfirmation {
+            stop(row)
+        }
     }
 
     func stopLeftovers() {
