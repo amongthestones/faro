@@ -19,7 +19,9 @@ final class Page: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
 
     init(width: CGFloat) {
         self.width = width
-        web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 874))
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(Self.hideAstroToolbar)
+        web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 874), configuration: configuration)
         super.init()
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -39,6 +41,16 @@ final class Page: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
             },
         ]
     }
+
+    /// Astro's dev toolbar covers the bottom of the page and gets into the
+    /// screenshots. Its error messages are separate and still show.
+    private static let hideAstroToolbar = WKUserScript(
+        source: """
+        const style = document.createElement("style");
+        style.textContent = "astro-dev-toolbar { display: none !important; }";
+        document.documentElement.append(style);
+        """,
+        injectionTime: .atDocumentStart, forMainFrameOnly: true)
 
     func snapshot() async -> UIImage? { try? await web.takeSnapshot(configuration: nil) }
 
