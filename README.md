@@ -1,6 +1,6 @@
 # Faro
 
-A personal macOS app for local dev servers: which sites under `~/Projects` are running, start and stop them, build them, and open them on the phone.
+Run your local sites on your Mac, look at them on your iPhone and iPad, and write down what to fix.
 
 A fork of [Port Harbor](https://github.com/patrick-dt/port-harbor) by patrick-dt (MIT, see [LICENSE](LICENSE)). Shared as is, for anyone who wants the same setup. No releases, no support.
 
@@ -8,6 +8,7 @@ A fork of [Port Harbor](https://github.com/patrick-dt/port-harbor) by patrick-dt
 
 - **One window.** Sidebar of running and stopped sites; the detail pane shows the server, phone URLs with a QR code, the last build, and a live log. Start, stop, restart and open from the toolbar, or right-click a site.
 - **Quits when closed.** Closing the window quits Faro, and the servers and the phone page keep running. If a start or build is in progress, Faro stays open to notify you of the result.
+- **How Faro Works.** Says what runs where. It opens the first time, and from the Help menu after that.
 - **Servers menu.** Stop every server, or only Claude's leftovers.
 - **Sites.** Any folder directly under the sites folder whose `package.json` has a `dev` script, or with a plain website in a `site` folder (served with Python's `http.server`). Each site has its own port, from 4401 up, that never changes. Start runs it there: `--host 127.0.0.1 --port` for Astro, Vite and Nuxt, `--hostname 127.0.0.1 --port` for Next.js, `PORT` and `HOST` for anything else. The package manager comes from the lockfile.
 - **Phone.** Every site has one https address on your tailnet that never changes, with a QR code. Servers listen on this Mac only and Tailscale Serve passes requests on, so nobody else on the same Wi-Fi can open them. Faro opens the link itself to check it, and shows which phones have Tailscale on. Vite rejects host names it doesn't know, so Faro passes it the Mac's Tailscale name at start.

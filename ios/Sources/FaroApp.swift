@@ -28,7 +28,7 @@ struct RootView: View {
         @Bindable var store = store
         Group {
             if store.mac == nil {
-                ConnectView()
+                WelcomeView()
             } else if sizeClass == .compact {
                 NavigationStack { SitesView() }
                     .fullScreenCover(item: $store.selection.asSite) { site in
@@ -70,39 +70,4 @@ extension Binding where Value == String? {
     var asSite: Binding<SelectedSite?> {
         Binding<SelectedSite?>(get: { wrappedValue.map(SelectedSite.init) }, set: { wrappedValue = $0?.name })
     }
-}
-
-struct ConnectView: View {
-    @Environment(Store.self) private var store
-    @State private var text = ""
-    @State private var isWrong = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("your-mac.example.ts.net", text: $text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .submitLabel(.go)
-                        .onSubmit(connect)
-                    Button("Connect", action: connect)
-                        .disabled(text.isEmpty)
-                } header: {
-                    Text("Your Mac's address")
-                } footer: {
-                    if isWrong {
-                        Text("That isn't a Tailscale address. It ends in .ts.net.")
-                            .foregroundStyle(.red)
-                    } else {
-                        Text("In Faro on your Mac, open Settings, turn on Phone page, and scan the code with this device's camera. The page has a link that fills this in. Tailscale needs to be on here and on the Mac.")
-                    }
-                }
-            }
-            .navigationTitle("Faro")
-        }
-    }
-
-    private func connect() { isWrong = !store.connect(to: text) }
 }

@@ -11,6 +11,7 @@ struct SitesView: View {
     @State private var stopping: Set<String> = []
     @State private var message: String?
     @State private var isForgetting = false
+    @State private var isShowingWelcome = false
 
     var body: some View {
         @Bindable var store = store
@@ -57,6 +58,7 @@ struct SitesView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
                     Text(store.mac?.address.host() ?? "")
+                    Button("How Faro Works", systemImage: "questionmark.circle") { isShowingWelcome = true }
                     Button("Use Another Mac…", systemImage: "desktopcomputer") { isForgetting = true }
                 }
             }
@@ -66,6 +68,7 @@ struct SitesView: View {
         } message: { _ in
             Text("Faro didn't start it, so Claude may be using it.")
         }
+        .sheet(isPresented: $isShowingWelcome) { WelcomeView(isConnected: true) }
         .confirmationDialog("Use another Mac?", isPresented: $isForgetting, titleVisibility: .visible) {
             Button("Disconnect") { store.forgetMac() }
         } message: {

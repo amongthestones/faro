@@ -19,10 +19,12 @@ struct FaroApp: App {
             SitesView()
                 .environmentObject(AppModel.shared.store)
                 .environmentObject(AppModel.shared.ignoreStore)
+                .environmentObject(AppModel.shared.phonePage)
         }
         .defaultSize(width: 860, height: 600)
         .commands {
             ServersCommands(store: AppModel.shared.store)
+            HelpCommands()
         }
 
         Settings {
@@ -45,6 +47,16 @@ private struct ServersCommands: Commands {
                 .disabled(store.listeners.isEmpty)
             Button("Stop Claude Leftovers") { store.stopLeftovers() }
                 .disabled(store.leftovers.isEmpty)
+        }
+    }
+}
+
+private struct HelpCommands: Commands {
+    @AppStorage(WelcomeView.seenKey) private var hasSeenWelcome = false
+
+    var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button("How Faro Works") { hasSeenWelcome = false }
         }
     }
 }

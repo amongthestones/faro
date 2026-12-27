@@ -15,6 +15,8 @@ struct SitesView: View {
     @EnvironmentObject private var store: PortsStore
     @EnvironmentObject private var ignoreStore: IgnoreStore
     @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var phonePage: PhonePageSwitch
+    @AppStorage(WelcomeView.seenKey) private var hasSeenWelcome = false
     @State private var selection: SidebarItem?
 
     var body: some View {
@@ -25,6 +27,9 @@ struct SitesView: View {
             detail
         }
         .frame(minWidth: 720, minHeight: 480)
+        .sheet(isPresented: Binding(get: { !hasSeenWelcome }, set: { hasSeenWelcome = !$0 })) {
+            WelcomeView(isPhonePageOn: phonePage.isOn) { hasSeenWelcome = true }
+        }
         .background(WindowVisibilityReporter { store.setWindowVisible($0) })
         .onAppear {
             WindowOpener.openWindow = openWindow

@@ -154,6 +154,31 @@ final class NoteTests: XCTestCase {
         keep("10-stopped")
     }
 
+    func testWelcomeUntilConnected() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Connect your Mac"].waitForExistence(timeout: 20))
+        keep("11-welcome")
+        app.buttons["Enter Address"].tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("example.com")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.staticTexts["That isn't a Tailscale address. It ends in .ts.net."].waitForExistence(timeout: 5))
+        keep("12-address")
+    }
+
+    func testWelcomeIsInTheMenu() throws {
+        app.launchArguments = ["-mac", "https://no-such-mac.example.ts.net:8443"]
+        app.launch()
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["How Faro Works"].tap()
+        XCTAssertTrue(app.staticTexts["Notes go to your Mac"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Connect your Mac"].exists)
+        keep("13-again")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Notes go to your Mac"].waitForNonExistence(timeout: 5))
+    }
+
     func testAwayMacIsExplained() throws {
         app.launchArguments = ["-mac", "https://no-such-mac.example.ts.net:8443"]
         app.launch()
