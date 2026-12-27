@@ -12,7 +12,10 @@ import UniformTypeIdentifiers
 /// same Wi-Fi can reach it.
 enum PhonePage {
     static let argument = "--phone-page"
+    /// Turns the page on without the window, for a Mac reached over SSH.
+    static let turnOnArgument = "--turn-on-phone-page"
     static let port: UInt16 = 4400
+    static let target = "http://127.0.0.1:\(port)"
 
     static func run() -> Never {
         let parameters = NWParameters.tcp
@@ -72,6 +75,8 @@ enum PhonePage {
         case ("GET", "/icon.png"):
             guard let icon else { return .init(status: "404 Not Found") }
             return .init(type: "image/png", body: icon)
+        case ("GET", "/mac"):
+            return json(PhoneMac(name: Host.current().localizedName ?? "Mac"))
         case ("GET", "/sites"):
             return json(await SiteOpener.shared.list())
         case ("POST", "/open"):
@@ -281,8 +286,12 @@ final class PhonePageSwitch: ObservableObject {
     @Published private(set) var lastError: String?
 
     nonisolated static let label = "com.amongthestones.faro.phone-page"
-    /// Not 443, which other things on this Mac may be served at.
-    nonisolated static let publicPort = 8443
+    /// The page's port on the tailnet, kept so the address on the phone stays
+    /// right. Chosen when the page is turned on.
+    nonisolated static var publicPort: Int {
+        get { UserDefaults.standard.object(forKey: "phonePagePort") as? Int ?? 8443 }
+        set { UserDefaults.standard.set(newValue, forKey: "phonePagePort") }
+    }
     nonisolated static let plistPath = ("~/Library/LaunchAgents/\(label).plist" as NSString).expandingTildeInPath
 
     static func url(for tailnet: TailnetStatus?) -> String? {
@@ -333,7 +342,11 @@ final class PhonePageSwitch: ObservableObject {
         _ = try? Subprocess.run("/bin/launchctl", ["bootout", "gui/\(getuid())/\(label)"])
         let start = try Subprocess.run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", plistPath])
         guard start.status == 0 else { throw Problem(errorDescription: "Couldn't start the phone page: \(start.stderrString)") }
-        let serve = try Tailnet.run(["serve", "--bg", "--https=\(publicPort)", "http://127.0.0.1:\(PhonePage.port)"])
+        let config = try Tailnet.run(["serve", "status", "--json"])
+        // Without the list, serving could replace someone else's entry.
+        guard config.status == 0 else { throw Problem(errorDescription: "Tailscale didn't say which addresses are in use: \(config.stderrString)") }
+        publicPort = config.stdout.servePort(for: PhonePage.target, preferring: publicPort)
+        let serve = try Tailnet.run(["serve", "--bg", "--https=\(publicPort)", PhonePage.target])
         guard serve.status == 0 else { throw Problem(errorDescription: "Tailscale couldn't serve the page: \(serve.stderrString)") }
     }
 
@@ -342,6 +355,10 @@ final class PhonePageSwitch: ObservableObject {
         if FileManager.default.fileExists(atPath: plistPath) {
             try FileManager.default.removeItem(atPath: plistPath)
         }
+        // Only Faro's own entry: the port may have gone to something else.
+        guard let config = try? Tailnet.run(["serve", "status", "--json"]),
+              config.stdout.servePorts(for: PhonePage.target).contains(publicPort)
+        else { return }
         _ = try? Tailnet.run(["serve", "--https=\(publicPort)", "off"])
     }
 }

@@ -21,13 +21,22 @@ final class NoteTests: XCTestCase {
         return site
     }
 
-    private func open(_ site: String) {
+    /// The Mac answered: without it there's only one section, "Sites".
+    private var list: XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label IN {'Running', 'Not Running'}")).firstMatch
+    }
+
+    private func open(_ site: String, starting: Bool = true) {
         // A row is a button on iPhone and text in the iPad's sidebar.
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", site)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         // Clear of the search bar that floats over the end of the list.
         for _ in 0..<6 where row.frame.maxY > app.frame.maxY - 130 { app.swipeUp(velocity: .slow) }
         row.tap()
+        guard starting else { return }
+        // Running sites open straight away.
+        let start = app.buttons.matching(NSPredicate(format: "label IN %@", ["Start \(site)", "Try to Open \(site)"])).firstMatch
+        if start.waitForExistence(timeout: 2) { start.tap() }
     }
 
     private func keep(_ name: String) {
@@ -39,7 +48,7 @@ final class NoteTests: XCTestCase {
 
     func testNoteReachesTheMac() throws {
         let site = try launch()
-        XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 20))
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
         keep("1-sites")
         open(site)
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 60))
@@ -89,9 +98,9 @@ final class NoteTests: XCTestCase {
         XCTAssertTrue(note.waitForNonExistence(timeout: 10))
 
         app.buttons["Close"].firstMatch.tap()
-        let list = app.buttons["Show Sidebar"].firstMatch
-        if list.waitForExistence(timeout: 3) {
-            list.tap()
+        let sidebar = app.buttons["Show Sidebar"].firstMatch
+        if sidebar.waitForExistence(timeout: 3) {
+            sidebar.tap()
             sleep(1)
             keep("7-sidebar")
         }
@@ -101,11 +110,11 @@ final class NoteTests: XCTestCase {
     /// and goes once the Mac is back.
     func testNoteWaitsForTheMac() throws {
         let site = try launch()
-        XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 20))
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
         let mac = app.launchArguments
 
         app.terminate()
-        app.launchArguments = ["-mac", "https://no-such-mac.example.ts.net:8443"]
+        app.launchArguments = mac + ["-pretendAway", "YES"]
         app.launch()
         open(site)
         XCTAssertTrue(app.staticTexts["Can't Open \(site)"].waitForExistence(timeout: 30))
@@ -137,13 +146,13 @@ final class NoteTests: XCTestCase {
 
     func testSiteStops() throws {
         let site = try launch()
-        XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 20))
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
         open(site)
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 60))
-        sleep(2)
+        sleep(4)
         // Back to the list: Close on iPhone, the sidebar on iPad.
-        let list = app.buttons["Show Sidebar"].firstMatch
-        if list.exists { list.tap() } else { app.buttons["Close"].firstMatch.tap() }
+        let sidebar = app.buttons["Show Sidebar"].firstMatch
+        if sidebar.exists { sidebar.tap() } else { app.buttons["Close"].firstMatch.tap() }
         let stop = app.buttons["Stop \(site)"].firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
         keep("9-stop")
@@ -152,9 +161,21 @@ final class NoteTests: XCTestCase {
         sleep(1)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         keep("10-stopped")
+
+        // Its last screenshot and notes, without starting it.
+        // The iPad is already there: the site on screen was stopped.
+        if !app.buttons["Start \(site)"].waitForExistence(timeout: 3) { open(site, starting: false) }
+        XCTAssertTrue(app.buttons["Start \(site)"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.images["Last screenshot"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No notes"].waitForExistence(timeout: 10))
+        sleep(3)
+        keep("16-off")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
     }
 
     func testWelcomeUntilConnected() throws {
+        // Whatever another test connected to.
+        app.launchArguments = ["-mac", "", "-macs", "()"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Connect your Mac"].waitForExistence(timeout: 20))
         keep("11-welcome")
@@ -179,8 +200,36 @@ final class NoteTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Notes go to your Mac"].waitForNonExistence(timeout: 5))
     }
 
+    /// Each Mac keeps its own waiting notes, and one can stand in for another.
+    func testSwitchingMacs() throws {
+        let mac = try XCTUnwrap(ProcessInfo.processInfo.environment["FARO_MAC"])
+        let site = try launch()
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
+        app.terminate()
+
+        // The first Mac's list is needed on the second, which never answers.
+        let away = "https://no-such-mac.example.ts.net:8443"
+        app.launchArguments = ["-mac", away, "-macs", "(\"\(away)\", \"\(mac)\")"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["no-such-mac isn't answering"].waitForExistence(timeout: 30))
+        keep("14-away")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Switch to '")).firstMatch.tap()
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", site)).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["no-such-mac"].waitForExistence(timeout: 5))
+        keep("15-macs")
+        app.buttons["no-such-mac"].tap()
+        XCTAssertTrue(app.staticTexts["no-such-mac isn't answering"].waitForExistence(timeout: 30))
+
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Disconnect…"].tap()
+        app.buttons["Disconnect"].firstMatch.tap()
+        XCTAssertTrue(list.waitForExistence(timeout: 20))
+    }
+
     func testAwayMacIsExplained() throws {
-        app.launchArguments = ["-mac", "https://no-such-mac.example.ts.net:8443"]
+        app.launchArguments = ["-mac", "https://no-such-mac.example.ts.net:8443", "-macs", "()"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Your Mac isn't answering"].waitForExistence(timeout: 30))
         keep("away")

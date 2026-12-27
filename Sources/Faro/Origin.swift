@@ -208,6 +208,28 @@ extension Data {
         let handlers = web?[host]?["Handlers"] as? [String: [String: Any]]
         return handlers?["/"]?["Proxy"] as? String == target
     }
+
+    /// Ports in `tailscale serve status --json` that lead to this target.
+    func servePorts(for target: String) -> [Int] {
+        let json = (try? JSONSerialization.jsonObject(with: self)) as? [String: Any]
+        let web = json?["Web"] as? [String: Any] ?? [:]
+        return web.keys.filter { isServing(target, at: $0) }
+            .compactMap { $0.split(separator: ":").last.flatMap { Int($0) } }
+            .sorted()
+    }
+
+    /// The port that already leads to this target, or else the first one from
+    /// `preferred` up that nothing is served at.
+    func servePort(for target: String, preferring preferred: Int) -> Int {
+        let own = servePorts(for: target)
+        if own.contains(preferred) { return preferred }
+        if let port = own.first { return port }
+        let json = (try? JSONSerialization.jsonObject(with: self)) as? [String: Any]
+        let taken = json?["TCP"] as? [String: Any] ?? [:]
+        var port = preferred
+        while taken[String(port)] != nil { port += 1 }
+        return port
+    }
 }
 
 enum PhoneLinkError: LocalizedError, Equatable {

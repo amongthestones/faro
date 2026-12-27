@@ -65,7 +65,11 @@ struct WelcomeView: View {
 }
 
 /// For when the code can't be scanned.
-private struct AddressView: View {
+struct AddressView: View {
+    /// Adding another Mac, rather than the first.
+    var isSheet = false
+
+    @Environment(\.dismiss) private var dismiss
     @Environment(Store.self) private var store
     @State private var text = ""
     @State private var isWrong = false
@@ -88,14 +92,24 @@ private struct AddressView: View {
                     Text("That isn't a Tailscale address. It ends in .ts.net.")
                         .foregroundStyle(.red)
                 } else {
-                    Text("It's under Phone page, in Settings in Faro on your Mac.")
+                    Text("In Faro on that Mac, open Settings and turn on Phone page. The address is there, with a code you can scan with this device's camera instead.")
                 }
             }
         }
-        .navigationTitle("Your Mac's Address")
+        .navigationTitle(isSheet ? "Add a Mac" : "Your Mac's Address")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isSheet {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
         .onAppear { isFocused = true }
     }
 
-    private func connect() { isWrong = !store.connect(to: text) }
+    private func connect() {
+        isWrong = !store.connect(to: text)
+        if !isWrong, isSheet { dismiss() }
+    }
 }

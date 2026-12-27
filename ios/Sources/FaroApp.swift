@@ -39,7 +39,7 @@ struct RootView: View {
                     SitesView(isSidebar: true)
                 } detail: {
                     if let name = store.selection {
-                        NavigationStack { SiteView(name: name).id(name) }
+                        NavigationStack { SiteView(name: name).id("\(name) \(store.visit)") }
                     } else {
                         ContentUnavailableView("Choose a Site", systemImage: "light.beacon.max")
                     }

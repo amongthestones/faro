@@ -7,6 +7,16 @@ enum Main {
         if CommandLine.arguments.contains(PhonePage.argument) {
             PhonePage.run()
         }
+        if CommandLine.arguments.contains(PhonePage.turnOnArgument) {
+            do {
+                try PhonePageSwitch.turnOn()
+                print("Phone page on: https://\(Tailnet.status()?.name ?? "this Mac"):\(PhonePageSwitch.publicPort)")
+                exit(0)
+            } catch {
+                print(error.localizedDescription)
+                exit(1)
+            }
+        }
         FaroApp.main()
     }
 }

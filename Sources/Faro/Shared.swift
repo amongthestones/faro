@@ -3,6 +3,11 @@ import Foundation
 // What the phone page's process and the iPhone and iPad app say to each
 // other. This file is compiled into both.
 
+/// The Mac's name as its owner knows it, to tell several apart.
+struct PhoneMac: Codable {
+    let name: String
+}
+
 struct PhoneSite: Codable, Hashable, Identifiable {
     let name: String
     let isRunning: Bool

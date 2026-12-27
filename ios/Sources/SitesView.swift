@@ -12,6 +12,7 @@ struct SitesView: View {
     @State private var message: String?
     @State private var isForgetting = false
     @State private var isShowingWelcome = false
+    @State private var isAdding = false
 
     var body: some View {
         @Bindable var store = store
@@ -22,7 +23,7 @@ struct SitesView: View {
                 Section {
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Your Mac isn't answering").font(.headline)
+                            Text(severalMacs ? "\(macName) isn't answering" : "Your Mac isn't answering").font(.headline)
                             Text(problem.localizedDescription + waitingText)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -31,6 +32,9 @@ struct SitesView: View {
                         Image(systemName: "moon.zzz").foregroundStyle(.orange)
                     }
                     Button("Try Again") { Task { await store.refresh() } }
+                    ForEach(store.macs.filter { $0 != store.mac }, id: \.self) { mac in
+                        Button("Switch to \(store.name(of: mac))") { store.show(mac) }
+                    }
                 }
                 .selectionDisabled()
             }
@@ -51,15 +55,23 @@ struct SitesView: View {
                 }
             }
         }
-        .navigationTitle("Faro")
+        .navigationTitle(severalMacs ? macName : "Faro")
         .searchable(text: $search, prompt: "Sites")
         .refreshable { await store.refresh() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
-                    Text(store.mac?.address.host() ?? "")
+                    if severalMacs {
+                        Picker("Mac", selection: Binding(get: { store.mac }, set: { if let mac = $0 { store.show(mac) } })) {
+                            ForEach(store.macs, id: \.self) { Text(store.name(of: $0)).tag(Mac?.some($0)) }
+                        }
+                        .pickerStyle(.inline)
+                    } else {
+                        Text(macName)
+                    }
+                    Button("Add a Mac…", systemImage: "plus") { isAdding = true }
                     Button("How Faro Works", systemImage: "questionmark.circle") { isShowingWelcome = true }
-                    Button("Use Another Mac…", systemImage: "desktopcomputer") { isForgetting = true }
+                    Button("Disconnect…", systemImage: "minus.circle") { isForgetting = true }
                 }
             }
         }
@@ -68,8 +80,11 @@ struct SitesView: View {
         } message: { _ in
             Text("Faro didn't start it, so Claude may be using it.")
         }
+        .sheet(isPresented: $isAdding) {
+            NavigationStack { AddressView(isSheet: true) }
+        }
         .sheet(isPresented: $isShowingWelcome) { WelcomeView(isConnected: true) }
-        .confirmationDialog("Use another Mac?", isPresented: $isForgetting, titleVisibility: .visible) {
+        .confirmationDialog("Disconnect from \(macName)?", isPresented: $isForgetting, titleVisibility: .visible) {
             Button("Disconnect") { store.forgetMac() }
         } message: {
             Text("Notes still waiting stay on this device.")
@@ -118,8 +133,12 @@ struct SitesView: View {
         }
     }
 
+    private var severalMacs: Bool { store.macs.count > 1 }
+
+    private var macName: String { store.mac.map(store.name) ?? "" }
+
     private var waitingText: String {
-        switch store.waiting.count {
+        switch store.waitingHere.count {
         case 0: return ""
         case 1: return " Your note will be sent when it's back."
         case let count: return " Your \(count) notes will be sent when it's back."

@@ -10,6 +10,9 @@ final class Page: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     private(set) var canGoBack = false
     private(set) var url: URL?
     fileprivate var onMove: ((URL) -> Void)?
+    /// A page loaded, and it wasn't an error.
+    fileprivate var onLoad: (() -> Void)?
+    @ObservationIgnored private var isError = false
 
     @ObservationIgnored let web: WKWebView
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
@@ -38,6 +41,15 @@ final class Page: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     }
 
     func snapshot() async -> UIImage? { try? await web.takeSnapshot(configuration: nil) }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if response.isForMainFrame { isError = ((response.response as? HTTPURLResponse)?.statusCode ?? 200) >= 400 }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if !isError { onLoad?() }
+    }
 
     /// Links that ask for a new tab open here: there are no tabs.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
@@ -73,6 +85,11 @@ final class Browser {
     }
 
     var canGoBack: Bool { lead.canGoBack }
+
+    func onLoad(_ action: @escaping () -> Void) {
+        phone.onLoad = action
+        tablet.onLoad = action
+    }
 
     func pages(for widths: Widths) -> [Page] {
         switch widths {

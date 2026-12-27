@@ -1,11 +1,32 @@
 import SwiftUI
 
-/// A site's notes: those still on this device, then those on the Mac.
+/// A site's notes, over its page.
 struct NotesView: View {
     let site: String
 
-    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NotesList(site: site) {}
+            .navigationTitle("\(site) Notes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+    }
+}
+
+/// Notes still on this device, then those on the Mac. Reading them doesn't
+/// need the site to be running.
+struct NotesList<Header: View>: View {
+    let site: String
+    /// With something above the notes, "No Notes" is a row and not the screen.
+    var hasHeader = false
+    @ViewBuilder let header: Header
+
+    @Environment(Store.self) private var store
     @State private var notes: [SiteNote]?
     @State private var error: String?
 
@@ -13,6 +34,7 @@ struct NotesView: View {
         let waiting = store.waiting(for: site)
 
         List {
+            header
             if !waiting.isEmpty {
                 Section("Waiting for Your Mac") {
                     ForEach(waiting) { item in
@@ -46,6 +68,9 @@ struct NotesView: View {
                     Text("Claude can read these in the project. They leave this list once they're done.")
                 }
             }
+            if hasHeader, waiting.isEmpty, notes?.isEmpty == true {
+                Section { Text("No notes").foregroundStyle(.secondary) }
+            }
             if let error {
                 Section {
                     Text(error).foregroundStyle(.secondary)
@@ -54,19 +79,12 @@ struct NotesView: View {
             }
         }
         .overlay {
-            if waiting.isEmpty, error == nil {
+            if !hasHeader, waiting.isEmpty, error == nil {
                 if notes == nil {
                     ProgressView()
                 } else if notes?.isEmpty == true {
                     ContentUnavailableView("No Notes", systemImage: "note.text", description: Text("Tap New Note on a page to write one."))
                 }
-            }
-        }
-        .navigationTitle("\(site) Notes")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Close", systemImage: "xmark") { dismiss() }
             }
         }
         .refreshable { await load() }

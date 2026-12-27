@@ -48,6 +48,17 @@ final class PhoneTests: XCTestCase {
         XCTAssertFalse(status.isServing("http://127.0.0.1:4401", at: "mac.ts.net:4402"))
     }
 
+    func testPhonePageTakesAFreePort() {
+        let target = "http://127.0.0.1:4400"
+        let other = Data(#"{"TCP":{"8443":{"HTTPS":true},"8444":{"TCPForward":"127.0.0.1:1"}},"Web":{"mac.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4321"}}}}}"#.utf8)
+        XCTAssertEqual(other.servePort(for: target, preferring: 8443), 8445)
+        XCTAssertEqual(other.servePorts(for: target), [])
+        XCTAssertEqual(Data("{}".utf8).servePort(for: target, preferring: 8443), 8443)
+        let own = Data(#"{"TCP":{"8445":{"HTTPS":true}},"Web":{"mac.ts.net:8445":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4400"}}}}}"#.utf8)
+        XCTAssertEqual(own.servePort(for: target, preferring: 8443), 8445)
+        XCTAssertEqual(own.servePorts(for: target), [8445])
+    }
+
     // MARK: - Notes
 
     func testNoteSurvivesTheTripThroughMarkdown() throws {

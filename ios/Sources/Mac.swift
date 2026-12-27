@@ -1,7 +1,7 @@
 import Foundation
 
 /// Requests to the Mac's phone page.
-struct Mac {
+struct Mac: Hashable {
     let address: URL
 
     enum Problem: LocalizedError, Equatable {
@@ -31,6 +31,11 @@ struct Mac {
         parts.path = ""
         parts.query = nil
         return parts.url
+    }
+
+    func name() async throws -> String {
+        let mac: PhoneMac = try await get("/mac")
+        return mac.name
     }
 
     func sites() async throws -> [PhoneSite] { try await get("/sites") }
@@ -79,6 +84,10 @@ struct Mac {
     private func data(
         _ method: String, _ path: String, _ query: [String: String] = [:], body: Data? = nil, timeout: TimeInterval = 10
     ) async throws -> Data {
+        #if DEBUG
+        // For the UI tests: the same Mac, asleep.
+        if UserDefaults.standard.bool(forKey: "pretendAway") { throw Problem.noAnswer }
+        #endif
         var parts = URLComponents(url: address, resolvingAgainstBaseURL: false)!
         parts.path = path
         if !query.isEmpty { parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
