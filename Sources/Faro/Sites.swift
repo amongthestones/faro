@@ -5,7 +5,7 @@ import UserNotifications
 /// A project folder that can run a dev server, whether or not one is running.
 ///
 /// A site is any folder directly under the sites folder whose `package.json`
-/// has a `dev` script. Listeners only show what is already up; sites are
+/// has a `dev` script, or a plain website in a `site` folder. Listeners only show what is already up; sites are
 /// what lets a stopped project be started from Faro.
 struct Site: Identifiable, Hashable {
     let path: String
@@ -25,11 +25,24 @@ struct Site: Identifiable, Hashable {
         FileManager.default.fileExists(atPath: logPath)
     }
 
-    /// What Start runs, for display. The port is filled in at start time.
-    var startCommand: String {
-        ([packageManager.rawValue] + packageManager.scriptArguments("dev", extra: flavor.flags(port: nil)))
-            .joined(separator: " ")
+    /// Always the same for a site, so a link saved on the phone keeps working.
+    var port: Int { SitePorts.port(for: path) }
+
+    /// Folders a server for this site may run from. A plain site's server is
+    /// often started inside `site` itself.
+    var serverFolders: [String] {
+        flavor == .plain ? [path, (path as NSString).appendingPathComponent("site")] : [path]
     }
+
+    func startArguments(port: Int) -> [String] {
+        if flavor == .plain {
+            return ["/usr/bin/python3", "-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", "site"]
+        }
+        return [packageManager.rawValue] + packageManager.scriptArguments("dev", extra: flavor.flags(port: port))
+    }
+
+    /// What Start runs, for display.
+    var startCommand: String { startArguments(port: port).joined(separator: " ") }
 
     var buildCommand: String {
         ([packageManager.rawValue] + packageManager.scriptArguments("build", extra: [])).joined(separator: " ")
@@ -38,13 +51,15 @@ struct Site: Identifiable, Hashable {
 
 /// How a dev script takes a host and port.
 enum DevFlavor: Hashable {
-    /// Astro, Vite, Nuxt, SvelteKit: `--host --port N`.
+    /// Astro, Vite, Nuxt, SvelteKit: `--host 127.0.0.1 --port N`.
     case vite
-    /// Next.js: `--hostname 0.0.0.0 --port N`.
+    /// Next.js: `--hostname 127.0.0.1 --port N`.
     case next
     /// Anything else (a custom server script): `PORT` and `HOST` in the
     /// environment, which most Node servers read.
     case environment
+    /// No dev script: the files in `site`, served as they are.
+    case plain
 
     init(devScript: String) {
         let first = devScript.split(separator: " ").first.map(String.init) ?? ""
@@ -55,12 +70,12 @@ enum DevFlavor: Hashable {
         }
     }
 
-    func flags(port: Int?) -> [String] {
-        let portFlags = ["--port", port.map(String.init) ?? "<port>"]
+    func flags(port: Int) -> [String] {
+        let portFlags = ["--port", String(port)]
         switch self {
-        case .vite: return ["--host"] + portFlags
-        case .next: return ["--hostname", "0.0.0.0"] + portFlags
-        case .environment: return []
+        case .vite: return ["--host", "127.0.0.1"] + portFlags
+        case .next: return ["--hostname", "127.0.0.1"] + portFlags
+        case .environment, .plain: return []
         }
     }
 }
@@ -104,6 +119,7 @@ enum SiteError: LocalizedError {
     case launchFailed(reason: String)
     case exited(code: Int32)
     case timedOut
+    case portTaken(port: Int, by: String)
 
     var errorDescription: String? {
         switch self {
@@ -113,7 +129,39 @@ enum SiteError: LocalizedError {
             return "The dev script exited with code \(code) before the server came up"
         case .timedOut:
             return "Still not listening after 30 seconds"
+        case .portTaken(let port, let name):
+            return "Port \(port) is this site's own, but \(name) is using it. Stop that and start again"
         }
+    }
+}
+
+/// One port per site, kept for good. A site that moved between ports would
+/// leave links on the phone opening some other site.
+enum SitePorts {
+    static let defaultsKey = "sitePorts"
+    /// Above 4321 and the ports Astro tries after it, which servers started
+    /// outside Faro use.
+    static let first = 4401
+    private static let lock = NSLock()
+
+    static func port(for path: String, defaults: UserDefaults = .standard) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        // The phone page is a second process handing out ports from the same
+        // list, so a lock inside this one isn't enough.
+        let file = Darwin.open((NSTemporaryDirectory() as NSString).appendingPathComponent("faro-ports.lock"), O_CREAT | O_RDWR, 0o600)
+        flock(file, LOCK_EX)
+        defer { close(file) }
+        defaults.synchronize()
+        var ports = (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        if let port = ports[path] { return port }
+        let taken = Set(ports.values)
+        var port = first
+        while taken.contains(port) { port += 1 }
+        ports[path] = port
+        defaults.set(ports, forKey: defaultsKey)
+        defaults.synchronize()
+        return port
     }
 }
 
@@ -146,8 +194,18 @@ enum Sites {
 
         return children
             .filter { !$0.hasPrefix(".") }
-            .compactMap { site(at: (root as NSString).appendingPathComponent($0)) }
+            .compactMap { name in
+                let folder = (root as NSString).appendingPathComponent(name)
+                return site(at: folder) ?? plainSite(at: folder)
+            }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// A project with a finished website in `site` and no dev script.
+    static func plainSite(at folder: String) -> Site? {
+        let index = (folder as NSString).appendingPathComponent("site/index.html")
+        guard FileManager.default.fileExists(atPath: index) else { return nil }
+        return Site(path: folder, framework: "Plain files", flavor: .plain, packageManager: .npm, hasBuildScript: false)
     }
 
     private static func site(at folder: String) -> Site? {
@@ -197,18 +255,28 @@ enum Sites {
 
     // MARK: - Start
 
-    /// Runs the dev script on the given port, reachable from other devices,
-    /// and waits until the port is listening, so the caller can refresh once
+    /// Runs the dev script on the given port, open to this Mac only, and waits until the port is listening, so the caller can refresh once
     /// and see it.
     ///
     /// Blocking: call from a background task.
     static func start(_ site: Site, port: Int) throws {
-        let arguments = site.packageManager.scriptArguments("dev", extra: site.flavor.flags(port: port))
-        var extraEnvironment: [String: String] = [:]
-        if site.flavor == .environment {
-            extraEnvironment = ["PORT": String(port), "HOST": "0.0.0.0"]
+        // The old server may need a moment to let go of the port on a restart.
+        for _ in 0..<10 where isListening(port: port) { Thread.sleep(forTimeInterval: 0.5) }
+        if let holder = holder(of: port) {
+            throw SiteError.portTaken(port: port, by: holder)
         }
-        let process = try launch(site, arguments: arguments, environment: extraEnvironment)
+
+        var extraEnvironment: [String: String] = [:]
+        // Vite refuses names it doesn't know. This lets the Mac's Tailscale
+        // name in without editing each project's config.
+        if let name = Tailnet.status()?.name {
+            extraEnvironment["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = name
+        }
+        if site.flavor == .environment {
+            extraEnvironment["PORT"] = String(port)
+            extraEnvironment["HOST"] = "127.0.0.1"
+        }
+        let process = try launch(site, command: site.startArguments(port: port), environment: extraEnvironment)
 
         for attempt in 0..<60 {
             if isListening(port: port) { return }
@@ -224,27 +292,20 @@ enum Sites {
         throw SiteError.timedOut
     }
 
-    /// Lowest port from 4321 up that nothing listens on, on any address.
+    /// The process listening on a port, by name, or nil when it's free.
     ///
-    /// Vite's own check misses this: macOS lets `*:4321` bind while
-    /// `[::1]:4321` is held, and then `localhost:4321` reaches only one of the
-    /// two servers.
-    static func freePort(from start: Int = 4321) -> Int {
-        let output = (try? Subprocess.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "n"]))?
+    /// Tailscale doesn't count: it holds the same port number on this Mac's
+    /// tailnet address, to pass requests on to the site.
+    private static func holder(of port: Int) -> String? {
+        let output = (try? Subprocess.run("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "c"]))?
             .stdoutString ?? ""
-        let taken = Set(output.split(separator: "\n").compactMap { line -> Int? in
-            guard line.hasPrefix("n"), let colon = line.lastIndex(of: ":") else { return nil }
-            return Int(line[line.index(after: colon)...])
-        })
-        var port = start
-        while taken.contains(port) { port += 1 }
-        return port
+        return output.split(separator: "\n")
+            .filter { $0.hasPrefix("c") }
+            .map { String($0.dropFirst()) }
+            .first { !$0.hasPrefix("IPNExtens") && !$0.lowercased().hasPrefix("tailscale") }
     }
 
-    private static func isListening(port: Int) -> Bool {
-        let result = try? Subprocess.run("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"])
-        return !(result?.stdoutString.isEmpty ?? true)
-    }
+    private static func isListening(port: Int) -> Bool { holder(of: port) != nil }
 
     // MARK: - Build
 
@@ -252,16 +313,16 @@ enum Sites {
     ///
     /// Blocking: call from a background task.
     static func build(_ site: Site) throws -> Bool {
-        let process = try launch(site, arguments: site.packageManager.scriptArguments("build", extra: []))
+        let process = try launch(site, command: [site.packageManager.rawValue] + site.packageManager.scriptArguments("build", extra: []))
         process.waitUntilExit()
         return process.terminationStatus == 0
     }
 
     // MARK: - Plumbing
 
-    /// Starts the package manager in the site folder with its output going
+    /// Runs a command in the site folder with its output going
     /// to the site's log.
-    private static func launch(_ site: Site, arguments: [String], environment extra: [String: String] = [:]) throws -> Process {
+    private static func launch(_ site: Site, command: [String], environment extra: [String: String] = [:]) throws -> Process {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: logDirectory, withIntermediateDirectories: true)
         fm.createFile(atPath: site.logPath, contents: nil)
@@ -282,7 +343,7 @@ enum Sites {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [site.packageManager.rawValue] + arguments
+        process.arguments = command
         process.currentDirectoryURL = URL(fileURLWithPath: site.path)
         process.environment = environment
         process.standardInput = FileHandle.nullDevice

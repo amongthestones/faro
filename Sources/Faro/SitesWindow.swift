@@ -66,6 +66,12 @@ struct SitesView: View {
                     .badge(Text(verbatim: ":\(row.port)").monospacedDigit())
                     .tag(item(for: row))
                 }
+                if !store.leftovers.isEmpty {
+                    Button("Stop Claude Leftovers (\(store.leftovers.count))") { store.stopLeftovers() }
+                        .controlSize(.small)
+                        .help("Stop the servers that closed Claude sessions left running")
+                        .selectionDisabled()
+                }
             }
 
             Section("Not Running") {
@@ -92,13 +98,6 @@ struct SitesView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            if !store.leftovers.isEmpty {
-                Button("Stop Claude Leftovers (\(store.leftovers.count))") { store.stopLeftovers() }
-                    .help("Stop the servers that closed Claude sessions left running")
-                    .padding(10)
-            }
-        }
         .contextMenu(forSelectionType: SidebarItem.self) { items in
             if let item = items.first {
                 contextItems(for: item)
@@ -242,9 +241,9 @@ private struct ServerDetail: View {
                 }
             }
 
-            PhoneSection(row: row)
-
             if let site = row.site {
+                NotesSection(site: site)
+                PhoneSection(site: site, row: row)
                 if site.hasBuildScript {
                     BuildSection(site: site)
                 }
@@ -270,7 +269,7 @@ private struct ServerDetail: View {
                     Label("Restart", systemImage: "arrow.clockwise.circle")
                 }
                 .disabled(row.site == nil && !row.canRelaunch)
-                .help(row.site != nil ? "Restart with --host" : "Restart with the same command")
+                .help(row.site != nil ? "Restart with Faro's own command" : "Restart with the same command")
                 Button {
                     confirmThen("Stop", row, store.stop)
                 } label: {
@@ -291,68 +290,180 @@ private struct ServerDetail: View {
 }
 
 private struct PhoneSection: View {
+    let site: Site
     let row: ListenerRow
     @EnvironmentObject private var store: PortsStore
-    @AppStorage(Preferences.phoneRouteKey) private var preferredRoute = PhoneRoute.Kind.wifi.rawValue
     @State private var copied = false
+    @State private var result: Result<LinkCheck, PhoneLinkError>?
+    @State private var checkCount = 0
+
+    /// A new check runs whenever one of these changes.
+    private struct CheckID: Equatable {
+        let server: String
+        let isTailscaleOn: Bool?
+        let count: Int
+    }
 
     var body: some View {
-        let routes = store.phoneRoutes(for: row)
-        let route = routes.first { $0.id == preferredRoute } ?? routes.first
-
         Section {
-            if let route {
-                if routes.count > 1 {
-                    Picker("Network", selection: $preferredRoute) {
-                        ForEach(routes) { Text($0.kind.rawValue).tag($0.id) }
-                    }
-                    .pickerStyle(.segmented)
+            switch result {
+            case nil:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking the link…").foregroundStyle(.secondary)
                 }
-                LabeledContent("Address") {
-                    HStack {
-                        Text(route.url.replacingOccurrences(of: "http://", with: ""))
-                            .textSelection(.enabled)
-                        Button(copied ? "Copied" : "Copy") {
-                            copyToPasteboard(route.url)
-                            copied = true
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                                copied = false
-                            }
-                        }
-                    }
+            case .failure(let error):
+                LabeledContent {
+                    checkAgain
+                } label: {
+                    warning(error.localizedDescription)
                 }
-                if let image = QRCode.image(for: route.url) {
-                    HStack {
-                        Spacer()
-                        Image(nsImage: image)
-                            .interpolation(.none)
-                            .resizable()
-                            .frame(width: 150, height: 150)
-                            .padding(10)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 10))
-                            .accessibilityLabel("QR code for \(route.url)")
-                        Spacer()
-                    }
+            case .success(let check):
+                link(check)
+            }
+            if row.isOpenToWiFi {
+                LabeledContent("Also open to anyone on this Wi-Fi") {
+                    Button("Restart to Close") { store.restart(row) }
                 }
-            } else if row.site != nil {
-                LabeledContent("Local only") {
-                    Button("Restart with --host") { store.restart(row) }
-                }
-            } else {
-                Text(row.isReachableFromNetwork
-                     ? "This Mac has no Wi-Fi or Tailscale address right now."
-                     : "This server only listens on this Mac.")
-                    .foregroundStyle(.secondary)
             }
         } header: {
             Text("Phone")
         } footer: {
-            if route != nil {
-                Text(route?.kind == .wifi
-                     ? "Works when the phone is on the same Wi-Fi. Safari warns that the connection isn't secure because dev servers use plain http; it's your own Mac, so it's safe to continue."
-                     : "Works anywhere, with Tailscale running on the phone.")
+            if case .success(.works) = result {
+                Text("Works on any network while this Mac is awake and Tailscale is on at the phone. \(site.name) always uses this address.")
                     .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: CheckID(server: row.id, isTailscaleOn: store.tailnet?.isRunning, count: checkCount)) {
+            result = nil
+            let (site, row) = (site, row)
+            let result = await Task.detached(priority: .userInitiated) { PhoneLink.connect(site, to: row) }.value
+            if !Task.isCancelled { self.result = result }
+        }
+    }
+
+    @ViewBuilder
+    private func link(_ check: LinkCheck) -> some View {
+        switch check {
+        case .works:
+            LabeledContent("Link") {
+                HStack {
+                    Label("Opens from this Mac", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    checkAgain
+                }
+            }
+        case .refused:
+            LabeledContent {
+                Button("Restart for Phone") { store.restart(row) }
+            } label: {
+                warning("This server refuses the phone's address.")
+            }
+        case .failing(_, let code):
+            LabeledContent {
+                checkAgain
+            } label: {
+                warning("The home page gives error \(code).")
+            }
+        case .noAnswer:
+            LabeledContent {
+                checkAgain
+            } label: {
+                warning("No answer at this address.")
+            }
+        }
+
+        LabeledContent("Address") {
+            HStack {
+                Text(check.url.replacingOccurrences(of: "https://", with: ""))
+                    .textSelection(.enabled)
+                Button(copied ? "Copied" : "Copy") {
+                    copyToPasteboard(check.url)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copied = false
+                    }
+                }
+            }
+        }
+
+        ForEach(store.tailnet?.devices ?? []) { device in
+            LabeledContent(device.name) {
+                Text(state(of: device))
+                    .foregroundStyle(device.isOnline ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+            }
+        }
+
+        if let image = QRCode.image(for: check.url) {
+            HStack {
+                Spacer()
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 150, height: 150)
+                    .padding(10)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityLabel("QR code for \(check.url)")
+                Spacer()
+            }
+        }
+    }
+
+    private var checkAgain: some View {
+        Button("Check Again") {
+            checkCount += 1
+            store.refresh(manual: true)
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+    }
+
+    private func state(of device: TailnetDevice) -> String {
+        if device.isOnline { return "Tailscale is on" }
+        guard let seen = device.lastSeen else { return "Tailscale is off" }
+        return "Tailscale is off, last on \(seen.formatted(.relative(presentation: .named)))"
+    }
+}
+
+/// Notes sent from the phone and not fixed yet.
+private struct NotesSection: View {
+    let site: Site
+    @State private var count = 0
+    @State private var copied = false
+
+    var body: some View {
+        // Always present, so the count keeps updating from zero.
+        Section {
+            if count > 0 {
+                LabeledContent("From your phone") {
+                    HStack {
+                        Text(count == 1 ? "1 note" : "\(count) notes")
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: SiteNotes(site: site.path).folder))
+                        }
+                        Button(copied ? "Copied" : "Copy for Claude") {
+                            copyToPasteboard(SiteNotes.prompt)
+                            copied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copied = false
+                            }
+                        }
+                        .help("Copy a prompt to paste into Claude Code in this folder")
+                    }
+                }
+            }
+        } header: {
+            if count > 0 { Text("Notes") }
+        }
+        .task(id: site.path) {
+            while !Task.isCancelled {
+                count = SiteNotes(site: site.path).count
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
@@ -397,6 +508,8 @@ private struct IdleSiteDetail: View {
                 }
             }
 
+            NotesSection(site: site)
+
             if site.hasBuildScript {
                 BuildSection(site: site)
             }
@@ -416,7 +529,7 @@ private struct IdleSiteDetail: View {
                     Label("Start", systemImage: "play.fill")
                 }
                 .disabled(isStarting(activity))
-                .help("Run \(site.startCommand) on the first free port from 4321")
+                .help("Run \(site.startCommand)")
             }
         }
     }

@@ -18,7 +18,7 @@ struct ListenerRow: Identifiable, Hashable {
     var id: String { "\(pid)-\(port)" }
 
     var displayTitle: String {
-        projectName ?? "\(binds.openHost):\(port)"
+        site?.name ?? projectName ?? "\(binds.openHost):\(port)"
     }
 
     /// Port slot in the title row. IPv4-only binds show the literal so a
@@ -55,8 +55,9 @@ struct ListenerRow: Identifiable, Hashable {
     /// The site folder this server runs from, when it is one we know.
     var site: Site? = nil
 
-    /// Bound to every address (`--host`), so other devices can reach it.
-    var isReachableFromNetwork: Bool {
+    /// Bound to every address (`--host`), so anyone on the same Wi-Fi can
+    /// reach it.
+    var isOpenToWiFi: Bool {
         binds.ipv4Hosts.contains("*") || binds.ipv4Hosts.contains("0.0.0.0") || binds.ipv6Hosts.contains("::")
     }
 
@@ -64,9 +65,45 @@ struct ListenerRow: Identifiable, Hashable {
     /// server the user started. The common case stays one click; the ambiguous
     /// case — an app bundle holding a port — asks first.
     var needsStopConfirmation: Bool {
+        if site != nil { return false }
         let looksLikeDevServer = (framework != .unknown && workingDirectory != nil)
             || Actions.isKnownDevBinary(fullCommand: fullCommand)
         return !looksLikeDevServer
+    }
+}
+
+/// Everything listening right now, matched to the sites. Shared by the window
+/// and the phone page.
+enum ServerScan {
+    static func rows(sites: [Site]) async throws -> [ListenerRow] {
+        let listeners = try await PortScanner.listLocalhostListeningTCPListeners()
+        guard !listeners.isEmpty else { return [] }
+
+        let pids = listeners.map(\.pid)
+        let infos = await ProcessDetailsFetcher.fetch(for: pids)
+        let origins = await OriginFetcher.fetch(for: pids)
+        let sitesByPath = Dictionary(uniqueKeysWithValues: sites.flatMap { site in
+            site.serverFolders.map { ($0, site) }
+        })
+
+        return listeners.map { l in
+            let info = infos[l.pid]
+            let fullCommand = info?.fullCommand.isEmpty == false ? info!.fullCommand : l.lsofCommand
+            return ListenerRow(
+                port: l.port,
+                pid: l.pid,
+                processName: l.lsofCommand,
+                fullCommand: fullCommand,
+                cwd: info?.cwd,
+                framework: FrameworkDetector.detect(from: fullCommand),
+                projectName: FrameworkDetector.projectName(from: info?.cwd),
+                binds: l.binds,
+                canRelaunch: Actions.canRelaunch(fullCommand: fullCommand),
+                origin: origins[l.pid] ?? .terminal,
+                site: info?.cwd.flatMap { sitesByPath[$0] }
+            )
+        }
+        .sorted { ($0.port, $0.pid) < ($1.port, $1.pid) }
     }
 }
 
@@ -113,9 +150,8 @@ final class PortsStore: ObservableObject {
     @Published private(set) var sites: [Site] = []
     @Published private(set) var siteActivity: [String: SiteActivity] = [:]
 
-    /// Tailscale IP for phone URLs, or nil when Tailscale is not running.
-    @Published private(set) var tailnetHost: String?
-    @Published private(set) var lanAddress: String?
+    /// Nil when Tailscale isn't installed or hasn't answered yet.
+    @Published private(set) var tailnet: TailnetStatus?
     private var tailnetCheckedAt: Date?
 
     let ignoreStore: IgnoreStore
@@ -320,11 +356,12 @@ final class PortsStore: ObservableObject {
 
             let foundSites = await Task.detached(priority: .utility) { Sites.scan() }.value
             if foundSites != sites { sites = foundSites }
-            refreshTailnetHost()
+            refreshNetwork(force: manual)
 
-            let baseListeners: [Listener]
             do {
-                baseListeners = try await PortScanner.listLocalhostListeningTCPListeners()
+                let rows = try await ServerScan.rows(sites: foundSites)
+                scanState = .loaded
+                store(rows: rows)
             } catch {
                 // A failed scan is not an empty machine. Keep whatever we last
                 // knew and say why we can't refresh it.
@@ -332,46 +369,7 @@ final class PortsStore: ObservableObject {
                     message: error.localizedDescription,
                     command: PortScanner.commandLine
                 )
-                return
             }
-
-            guard !baseListeners.isEmpty else {
-                scanState = .loaded
-                store(rows: [])
-                return
-            }
-
-            let pids = baseListeners.map(\.pid)
-            let infos = await ProcessDetailsFetcher.fetch(for: pids)
-            let origins = await OriginFetcher.fetch(for: pids)
-            let sitesByPath = Dictionary(uniqueKeysWithValues: foundSites.map { ($0.path, $0) })
-
-            let rows: [ListenerRow] = baseListeners.map { l in
-                let info = infos[l.pid]
-                let fullCommand = info?.fullCommand.isEmpty == false ? info!.fullCommand : l.lsofCommand
-                let framework = FrameworkDetector.detect(from: fullCommand)
-                let projectName = FrameworkDetector.projectName(from: info?.cwd)
-
-                return ListenerRow(
-                    port: l.port,
-                    pid: l.pid,
-                    processName: l.lsofCommand,
-                    fullCommand: fullCommand,
-                    cwd: info?.cwd,
-                    framework: framework,
-                    projectName: projectName,
-                    binds: l.binds,
-                    canRelaunch: Actions.canRelaunch(fullCommand: fullCommand),
-                    origin: origins[l.pid] ?? .terminal,
-                    site: info?.cwd.flatMap { sitesByPath[$0] }
-                )
-            }
-
-            scanState = .loaded
-            store(rows: rows.sorted { a, b in
-                if a.port != b.port { return a.port < b.port }
-                return a.pid < b.pid
-            })
         }
     }
 
@@ -427,39 +425,18 @@ final class PortsStore: ObservableObject {
         }
     }
 
-    // MARK: - Tailnet
+    // MARK: - Phone
 
-    /// Tailscale rarely changes; once a minute is plenty.
-    private func refreshTailnetHost() {
-        if let checked = tailnetCheckedAt, Date().timeIntervalSince(checked) < 60 { return }
+    /// Often enough to notice Tailscale being switched on at the phone.
+    private func refreshNetwork(force: Bool) {
+        if !force, let checked = tailnetCheckedAt, Date().timeIntervalSince(checked) < 15 { return }
         tailnetCheckedAt = Date()
         Task.detached(priority: .utility) {
-            let host = Tailnet.address()
-            let lan = LocalNetwork.address()
+            let tailnet = Tailnet.status()
             await MainActor.run {
-                if self.tailnetHost != host { self.tailnetHost = host }
-                if self.lanAddress != lan { self.lanAddress = lan }
+                if self.tailnet != tailnet { self.tailnet = tailnet }
             }
         }
-    }
-
-    /// Every way the phone can reach a `--host` server, Wi-Fi first: it
-    /// works without Tailscale on the phone, as long as both are on the
-    /// same network.
-    func phoneRoutes(for row: ListenerRow) -> [PhoneRoute] {
-        guard row.isReachableFromNetwork else { return [] }
-        var routes: [PhoneRoute] = []
-        if let lan = lanAddress {
-            routes.append(PhoneRoute(kind: .wifi, url: "http://\(lan):\(row.port)"))
-        }
-        if let host = tailnetHost {
-            routes.append(PhoneRoute(kind: .tailscale, url: "http://\(host):\(row.port)"))
-        }
-        return routes
-    }
-
-    func phoneURL(for row: ListenerRow) -> String? {
-        phoneRoutes(for: row).first?.url
     }
 
     // MARK: - Sites
@@ -470,7 +447,7 @@ final class PortsStore: ObservableObject {
 
     func start(_ site: Site) {
         Task.detached(priority: .userInitiated) {
-            let port = Sites.freePort()
+            let port = site.port
             await MainActor.run { self.siteActivity[site.path] = .starting(port: port) }
             do {
                 try Sites.start(site, port: port)
@@ -484,9 +461,9 @@ final class PortsStore: ObservableObject {
         }
     }
 
-    /// Restarting a site always uses Faro's own start command, so a
-    /// server started without `--host` comes back reachable from the phone.
-    /// It keeps its port when that is free again.
+    /// Restarting a site always uses Faro's own start command, so it comes
+    /// back open to the phone and closed to the Wi-Fi.
+    /// It moves to the site's own port if it was on another.
     private func restart(_ row: ListenerRow, asSite site: Site) {
         failures[row.id] = nil
         activity[row.id] = .restarting
@@ -505,7 +482,7 @@ final class PortsStore: ObservableObject {
                 }
                 return
             }
-            let port = Sites.freePort(from: row.port)
+            let port = site.port
             await MainActor.run {
                 self.activity[row.id] = nil
                 self.siteActivity[site.path] = .starting(port: port)

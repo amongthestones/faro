@@ -29,7 +29,7 @@ final class SitesTests: XCTestCase {
         XCTAssertTrue(astro.hasBuildScript)
         XCTAssertEqual(
             astro.packageManager.scriptArguments("dev", extra: astro.flavor.flags(port: 4321)),
-            ["run", "dev", "--", "--host", "--port", "4321"]
+            ["run", "dev", "--", "--host", "127.0.0.1", "--port", "4321"]
         )
     }
 
@@ -40,7 +40,7 @@ final class SitesTests: XCTestCase {
         XCTAssertFalse(next.hasBuildScript)
         XCTAssertEqual(
             next.packageManager.scriptArguments("dev", extra: next.flavor.flags(port: 3000)),
-            ["dev", "--hostname", "0.0.0.0", "--port", "3000"]
+            ["dev", "--hostname", "127.0.0.1", "--port", "3000"]
         )
     }
 
@@ -54,5 +54,24 @@ final class SitesTests: XCTestCase {
     func testFolderWithoutDevScriptIsNotASite() throws {
         XCTAssertNil(try site(#"{"scripts":{"build":"tsc"}}"#))
         XCTAssertNil(try site(#"not json"#))
+    }
+
+    func testPlainSiteFolderIsServedAsFiles() throws {
+        XCTAssertNil(Sites.plainSite(at: folder.path))
+        let site = folder.appendingPathComponent("site")
+        try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
+        try "hi".write(to: site.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        let plain = try XCTUnwrap(Sites.plainSite(at: folder.path))
+        XCTAssertEqual(plain.serverFolders, [folder.path, site.path])
+        XCTAssertEqual(plain.startArguments(port: 4401).suffix(5), ["4401", "--bind", "127.0.0.1", "--directory", "site"])
+    }
+
+    func testEachSiteKeepsItsOwnPort() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SitePorts.port(for: "/b", defaults: defaults), 4401)
+        XCTAssertEqual(SitePorts.port(for: "/a", defaults: defaults), 4402)
+        XCTAssertEqual(SitePorts.port(for: "/b", defaults: defaults), 4401)
     }
 }

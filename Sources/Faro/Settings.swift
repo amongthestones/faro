@@ -8,7 +8,6 @@ enum Preferences {
     static let sitesRootKey = "sitesRoot"
     static let editorAppKey = "editorApp"
     static let terminalAppKey = "terminalApp"
-    static let phoneRouteKey = "phoneRoute"
 
     static let defaultSitesRoot = "~/Projects"
     static let defaultEditorApp = "Zed"
@@ -30,11 +29,11 @@ enum Preferences {
 struct SettingsView: View {
     @EnvironmentObject private var loginItem: LoginItem
     @EnvironmentObject private var store: PortsStore
+    @EnvironmentObject private var phonePage: PhonePageSwitch
 
     @AppStorage(Preferences.sitesRootKey) private var sitesRoot = Preferences.defaultSitesRoot
     @AppStorage(Preferences.editorAppKey) private var editorApp = Preferences.defaultEditorApp
     @AppStorage(Preferences.terminalAppKey) private var terminalApp = Preferences.defaultTerminalApp
-    @AppStorage(Preferences.phoneRouteKey) private var phoneRoute = PhoneRoute.Kind.wifi.rawValue
 
     var body: some View {
         Form {
@@ -50,7 +49,7 @@ struct SettingsView: View {
             } header: {
                 Text("Sites")
             } footer: {
-                Text("Every folder directly inside it whose package.json has a dev script shows up as a site.")
+                Text("Every folder directly inside it whose package.json has a dev script, or that has a site folder with an index.html, shows up as a site.")
                     .foregroundStyle(.secondary)
             }
 
@@ -59,19 +58,8 @@ struct SettingsView: View {
                 AppChoice(title: "Terminal", appName: $terminalApp)
             }
 
-            Section {
-                Picker("Default network", selection: $phoneRoute) {
-                    Text("Wi-Fi").tag(PhoneRoute.Kind.wifi.rawValue)
-                    Text("Tailscale").tag(PhoneRoute.Kind.tailscale.rawValue)
-                }
-            } header: {
-                Text("Phone")
-            } footer: {
-                Text("Wi-Fi works when the phone is on the same network. Tailscale works anywhere, with Tailscale running on the phone.")
-                    .foregroundStyle(.secondary)
-            }
-
             if loginItem.isAvailable {
+                phonePageSection
                 Section {
                     Toggle("Open at login", isOn: Binding(
                         get: { loginItem.isEnabled },
@@ -89,6 +77,36 @@ struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { loginItem.refresh() }
         .onChange(of: sitesRoot) { store.refresh(manual: true) }
+    }
+
+    private var phonePageSection: some View {
+        Section {
+            Toggle("Phone page", isOn: Binding(get: { phonePage.isOn }, set: { phonePage.set($0) }))
+                .disabled(phonePage.isBusy)
+            if phonePage.isOn, let url = PhonePageSwitch.url(for: store.tailnet) {
+                LabeledContent("Address") {
+                    Text(url.replacingOccurrences(of: "https://", with: ""))
+                        .textSelection(.enabled)
+                }
+                if let image = QRCode.image(for: url) {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 130, height: 130)
+                        .padding(8)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("QR code for \(url)")
+                }
+            }
+            if let error = phonePage.lastError {
+                Text(error)
+                    .foregroundStyle(.red)
+            }
+        } footer: {
+            Text("Every site on your phone, in Safari or the Faro app for iPhone and iPad. Tap a site to open it; Faro starts it first if needed, even with this window closed. Only your own Tailscale devices can reach it.")
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func chooseSitesFolder() {

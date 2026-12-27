@@ -98,6 +98,13 @@ shopt -u nullglob
 HAS_ICON=0
 if [[ -f "$SOURCE_ICON" ]]; then
   build_icns "$SOURCE_ICON" "$RESOURCES/AppIcon.icns"
+  # AppIcon.icon holds the light and dark icons. Compiling it needs Xcode;
+  # with only the command line tools, the flat PNG above is used.
+  if xcrun --find actool >/dev/null 2>&1; then
+    xcrun actool "$ROOT/Resources/AppIcon.icon" --compile "$RESOURCES" --app-icon AppIcon --platform macosx \
+      --minimum-deployment-target 15.0 --target-device mac --output-partial-info-plist "$DIST/icon.plist" >/dev/null
+    rm -f "$DIST/icon.plist"
+  fi
   cp "$SOURCE_ICON" "$RESOURCES/AppIcon.png"
   HAS_ICON=1
 fi

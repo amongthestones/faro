@@ -27,7 +27,7 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: $0 [--no-install]"
       echo "  Builds dist/Faro.app and copies it to $INSTALL_DIR"
-      echo "  Uses Resources/AppIcon.png when present (converted to AppIcon.icns)."
+      echo "  Uses Resources/AppIcon.icon, or AppIcon.png when Xcode is missing."
       echo "  FARO_INSTALL_DIR overrides the install location."
       exit 0
       ;;
@@ -92,9 +92,15 @@ fi
 HAS_ICON=0
 if [[ -f "$SOURCE_ICON" ]]; then
   build_icns "$SOURCE_ICON" "$RESOURCES/AppIcon.icns"
+  # AppIcon.icon holds the light and dark icons. Compiling it needs Xcode;
+  # with only the command line tools, the flat PNG above is used.
+  if xcrun --find actool >/dev/null 2>&1; then
+    xcrun actool "$ROOT/Resources/AppIcon.icon" --compile "$RESOURCES" --app-icon AppIcon --platform macosx \
+      --minimum-deployment-target 15.0 --target-device mac --output-partial-info-plist "$DIST/icon.plist" >/dev/null
+    rm -f "$DIST/icon.plist"
+  fi
   cp "$SOURCE_ICON" "$RESOURCES/AppIcon.png"
   HAS_ICON=1
-  echo "Icon: embedded AppIcon.icns from Resources/AppIcon.png"
 else
   echo "warning: no Resources/AppIcon.png — app will use the default executable icon" >&2
 fi
@@ -159,6 +165,9 @@ if [[ "$INSTALL" -eq 1 ]]; then
   cp -R "$APP" "$INSTALL_DIR/"
   # Nudge LaunchServices / Finder to refresh the icon.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DIR/$APP_NAME.app" 2>/dev/null || true
+  # launchd restarts the phone page as soon as it's killed above, before the
+  # new copy is in place, so restart it once more to run the new code.
+  launchctl kickstart -k "gui/$(id -u)/$BUNDLE_ID.phone-page" 2>/dev/null || true
   echo "Installed: $INSTALL_DIR/$APP_NAME.app"
   echo "Launch from Spotlight or Applications. Re-run this script to update."
 else

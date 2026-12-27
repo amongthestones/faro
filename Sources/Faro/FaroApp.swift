@@ -2,6 +2,15 @@ import AppKit
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        if CommandLine.arguments.contains(PhonePage.argument) {
+            PhonePage.run()
+        }
+        FaroApp.main()
+    }
+}
+
 struct FaroApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -19,6 +28,7 @@ struct FaroApp: App {
         Settings {
             SettingsView()
                 .environmentObject(AppModel.shared.loginItem)
+                .environmentObject(AppModel.shared.phonePage)
                 .environmentObject(AppModel.shared.store)
         }
     }
@@ -47,6 +57,7 @@ final class AppModel {
     let ignoreStore: IgnoreStore
     let store: PortsStore
     let loginItem = LoginItem()
+    let phonePage = PhonePageSwitch()
 
     private init() {
         ignoreStore = IgnoreStore()
